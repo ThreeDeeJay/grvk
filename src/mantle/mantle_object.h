@@ -11,6 +11,8 @@
 #define MAX_STAGE_COUNT     5 // VS, HS, DS, GS, PS
 #define MSAA_LEVEL_COUNT    5 // 1, 2, 4, 8, 16x
 
+#define MAX_UAV_COUNTERS 512
+
 #define GET_OBJ_TYPE(obj) \
     (((GrBaseObject*)(obj))->grObjType)
 
@@ -142,6 +144,8 @@ typedef struct _GrCmdBuffer {
         GrDescriptorSet* grDescriptorSet;
         unsigned slotOffset;
         DescriptorSetSlot dynamicMemoryView;
+        GR_GPU_MEMORY atomicCounterMemory;
+        DescriptorSetSlot atomicCounterSlot;
         VkDescriptorPool descriptorPool;
         VkDescriptorSet descriptorSets[MAX_STAGE_COUNT];
     } bindPoint[2];

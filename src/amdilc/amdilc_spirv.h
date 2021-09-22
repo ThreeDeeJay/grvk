@@ -128,6 +128,11 @@ IlcSpvId ilcSpvPutRuntimeArrayType(
     IlcSpvId typeId,
     bool unique);
 
+IlcSpvId ilcSpvPutUniqueStructType(
+    IlcSpvModule* module,
+    unsigned memberTypeIdCount,
+    const IlcSpvId* memberTypeId);
+
 IlcSpvId ilcSpvPutStructType(
     IlcSpvModule* module,
     unsigned memberTypeIdCount,
@@ -317,6 +322,14 @@ IlcSpvId ilcSpvPutAtomicOp(
     IlcSpvWord memoryId,
     IlcSpvWord semanticsId,
     IlcSpvId valueId);
+
+IlcSpvId ilcSpvPutAtomicOpWithoutValue(
+    IlcSpvModule* module,
+    SpvOp op,
+    IlcSpvId resultTypeId,
+    IlcSpvId pointerId,
+    IlcSpvWord memoryId,
+    IlcSpvWord semanticsId);
 
 IlcSpvId ilcSpvPutBitcast(
     IlcSpvModule* module,

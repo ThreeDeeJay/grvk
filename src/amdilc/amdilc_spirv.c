@@ -419,6 +419,14 @@ IlcSpvId ilcSpvPutRuntimeArrayType(
     return putType(module, SpvOpTypeRuntimeArray, 1, &typeId, true, unique);
 }
 
+IlcSpvId ilcSpvPutUniqueStructType(
+    IlcSpvModule* module,
+    unsigned memberTypeIdCount,
+    const IlcSpvId* memberTypeId)
+{
+    return putType(module, SpvOpTypeStruct, memberTypeIdCount, memberTypeId, true, true);
+}
+
 IlcSpvId ilcSpvPutStructType(
     IlcSpvModule* module,
     unsigned memberTypeIdCount,
@@ -886,6 +894,26 @@ IlcSpvId ilcSpvPutOp4(
     putWord(buffer, arg1Id);
     putWord(buffer, arg2Id);
     putWord(buffer, arg3Id);
+    return id;
+}
+
+IlcSpvId ilcSpvPutAtomicOpWithoutValue(
+    IlcSpvModule* module,
+    SpvOp op,
+    IlcSpvId resultTypeId,
+    IlcSpvId pointerId,
+    IlcSpvWord memoryId,
+    IlcSpvWord semanticsId)
+{
+    IlcSpvBuffer* buffer = &module->buffer[ID_CODE];
+
+    IlcSpvId id = ilcSpvAllocId(module);
+    putInstr(buffer, op, 6);
+    putWord(buffer, resultTypeId);
+    putWord(buffer, id);
+    putWord(buffer, pointerId);
+    putWord(buffer, memoryId);
+    putWord(buffer, semanticsId);
     return id;
 }
 

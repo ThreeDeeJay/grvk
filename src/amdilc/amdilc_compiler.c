@@ -23,6 +23,7 @@
 typedef enum {
     RES_TYPE_GENERIC,
     RES_TYPE_LDS,
+    RES_TYPE_ATOMIC_BUFFER,
 } IlcResourceType;
 
 typedef enum {
@@ -2494,6 +2495,70 @@ static void emitLdsStoreVec(
     }
 }
 
+static void emitUavAppendBufAlloc(
+    IlcCompiler* compiler,
+    const Instruction* instr)
+{
+    uint8_t ilResourceId = GET_BITS(instr->control, 0, 14);
+    bool increment = instr->opcode == IL_OP_APPEND_BUF_ALLOC;
+    //ilResourceId is always 0
+    const IlcResource* resource = findResource(compiler, RES_TYPE_ATOMIC_BUFFER, 0);
+    if (resource == NULL) {
+        IlcSpvId arrayId = ilcSpvPutRuntimeArrayType(compiler->module, compiler->uintId, true);
+        IlcSpvId structId = ilcSpvPutUniqueStructType(compiler->module, 1, &arrayId);
+        IlcSpvId pCounterId = ilcSpvPutPointerType(compiler->module, SpvStorageClassStorageBuffer, structId);
+        IlcSpvId resourceId = ilcSpvPutVariable(compiler->module, pCounterId, SpvStorageClassStorageBuffer);
+
+        IlcSpvWord arrayStride = sizeof(unsigned);
+        IlcSpvWord memberOffset = 0;
+        ilcSpvPutDecoration(compiler->module, arrayId, SpvDecorationArrayStride, 1, &arrayStride);
+        ilcSpvPutDecoration(compiler->module, structId, SpvDecorationBlock, 0, NULL);
+        ilcSpvPutMemberDecoration(compiler->module, structId, 0, SpvDecorationOffset, 1, &memberOffset);
+
+        const IlcResource resourceInfo = {
+            .resType = RES_TYPE_ATOMIC_BUFFER,
+            .id = resourceId,
+            .typeId = structId,
+            .texelTypeId = compiler->uintId,
+            .ilId = 0,
+            .ilType = IL_USAGE_PIXTEX_UNKNOWN,
+            .strideId = 0,
+            .structured = false,
+        };
+
+        emitBinding(compiler, resourceId, ILC_BASE_APPEND_COUNTER_RESOURCE_ID, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+                    NO_STRIDE_INDEX);
+
+        addResource(compiler, &resourceInfo);
+        resource = findResource(compiler, RES_TYPE_ATOMIC_BUFFER, 0);
+        if (resource == NULL) {
+            LOGE("failed to find counter resource after creation");
+            return;
+        }
+    }
+    const Destination* dst = &instr->dsts[0];
+
+    IlcSpvId zeroId = ilcSpvPutConstant(compiler->module, compiler->uintId, ZERO_LITERAL);
+    IlcSpvId counterIndexId = ilcSpvPutConstant(compiler->module, compiler->uintId, ilResourceId);
+    IlcSpvId scopeId = ilcSpvPutConstant(compiler->module, compiler->intId, SpvScopeDevice);
+
+    IlcSpvId ptrTypeId = ilcSpvPutPointerType(compiler->module, SpvStorageClassStorageBuffer, resource->texelTypeId);
+
+    IlcSpvId indexIds[] = { zeroId, counterIndexId };
+    IlcSpvId ptrId = ilcSpvPutAccessChain(compiler->module, ptrTypeId, resource->id,
+                                          2, indexIds);
+    IlcSpvId semanticsId = ilcSpvPutConstant(compiler->module, compiler->intId,
+                                             SpvMemorySemanticsAcquireReleaseMask |
+                                             SpvMemorySemanticsUniformMemoryMask);
+    IlcSpvId readId = ilcSpvPutAtomicOpWithoutValue(compiler->module, increment ? SpvOpAtomicIIncrement : SpvOpAtomicIDecrement,
+                                        resource->texelTypeId, ptrId, scopeId, semanticsId);
+
+    IlcSpvId constituents[4] = { readId, zeroId, zeroId, zeroId};
+    IlcSpvId loadId = ilcSpvPutCompositeConstruct(compiler->module, compiler->uint4Id,
+                                                  4, constituents);
+    storeDestination(compiler, dst, loadId, compiler->uint4Id);
+}
+
 static void emitUavLoad(
     IlcCompiler* compiler,
     const Instruction* instr)
@@ -3134,6 +3199,10 @@ static void emitInstr(
     case IL_OP_LDS_UMAX:
     case IL_OP_LDS_READ_UMAX:
         emitLdsAtomicOp(compiler, instr);
+        break;
+    case IL_OP_APPEND_BUF_ALLOC:
+    case IL_OP_APPEND_BUF_CONSUME:
+        emitUavAppendBufAlloc(compiler, instr);
         break;
     case IL_OP_DCL_RAW_SRV:
     case IL_OP_DCL_STRUCT_SRV:
