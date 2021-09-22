@@ -125,9 +125,62 @@ static const DescriptorSetSlot* getDescriptorSetSlot(
     return NULL;
 }
 
+static void allocateAtomicCounterMemory(
+    const GrDevice* grDevice,
+    GrCmdBuffer* grCmdBuffer,
+    VkPipelineBindPoint bindPoint)
+{
+    LOGT("%p %p %d\n", grDevice, grCmdBuffer, bindPoint);
+    unsigned heapCount = 0;
+    grGetMemoryHeapCount((GR_DEVICE)grDevice, &heapCount);
+
+    GR_MEMORY_HEAP_PROPERTIES heapProps = {};
+    GR_SIZE heapPropsSize = sizeof(heapProps);
+    GR_UINT suitableHeap = 0;
+
+    for (int i = 0; i < heapCount; i++) {
+        grGetMemoryHeapInfo((GR_DEVICE)grDevice, i, GR_INFO_TYPE_MEMORY_HEAP_PROPERTIES, &heapPropsSize, &heapProps);
+
+        if (heapProps.heapMemoryType == GR_HEAP_MEMORY_LOCAL) {
+            suitableHeap = i;
+            break;
+        }
+    }
+    GR_RESULT heapResult = grGetMemoryHeapInfo((GR_DEVICE)grDevice, suitableHeap, GR_INFO_TYPE_MEMORY_HEAP_PROPERTIES, &heapPropsSize, &heapProps);
+    assert(heapResult == GR_SUCCESS);
+
+    VkPhysicalDeviceProperties deviceProperties;
+    vki.vkGetPhysicalDeviceProperties(grDevice->physicalDevice, &deviceProperties);
+    GR_MEMORY_ALLOC_INFO allocInfo = {};
+    //TODO: move this to grDevice init
+    unsigned stride = max(sizeof(int), deviceProperties.limits.minStorageBufferOffsetAlignment);
+    unsigned allocSize = MAX_UAV_COUNTERS * stride;
+    allocInfo.size = (1 + allocSize / heapProps.pageSize) * heapProps.pageSize;
+    allocInfo.alignment = 0;
+    allocInfo.memPriority = GR_MEMORY_PRIORITY_HIGH;
+    allocInfo.heapCount = 1;
+    allocInfo.heaps[0] = suitableHeap;
+    GR_RESULT allocResult = grAllocMemory((GR_DEVICE)grDevice, &allocInfo, &grCmdBuffer->bindPoint[bindPoint].atomicCounterMemory);
+    assert(allocResult == GR_SUCCESS);
+    grGpuMemoryBindBuffer(grCmdBuffer->bindPoint[bindPoint].atomicCounterMemory);
+    GrGpuMemory* grGpuMemory = (GrGpuMemory*)grCmdBuffer->bindPoint[bindPoint].atomicCounterMemory;
+    grCmdBuffer->bindPoint[bindPoint].atomicCounterSlot = (DescriptorSetSlot) {
+        .type = SLOT_TYPE_MEMORY_VIEW,
+        .memoryView = {
+            .vkBuffer = grGpuMemory->buffer,
+            .vkFormat = VK_FORMAT_UNDEFINED,
+            .offset = 0,
+            .range = allocSize,
+            .stride = stride,
+        },
+    };
+
+}
+
 static void updateVkDescriptorSet(
     const GrDevice* grDevice,
     GrCmdBuffer* grCmdBuffer,
+    VkPipelineBindPoint bindPoint,
     VkDescriptorSet vkDescriptorSet,
     VkPipelineLayout vkPipelineLayout,
     unsigned slotOffset,
@@ -154,10 +207,15 @@ static void updateVkDescriptorSet(
     for (unsigned i = 0; i < grShader->bindingCount; i++) {
         const IlcBinding* binding = &grShader->bindings[i];
         const DescriptorSetSlot* slot;
-
         if (dynamicMapping->slotObjectType != GR_SLOT_UNUSED &&
             (binding->index == (ILC_BASE_RESOURCE_ID + dynamicMapping->shaderEntityIndex))) {
             slot = dynamicMemoryView;
+        } else if (binding->index == ILC_BASE_APPEND_COUNTER_RESOURCE_ID) {
+            if (grCmdBuffer->bindPoint[bindPoint].atomicCounterSlot.type == SLOT_TYPE_NONE) {
+                LOGT("allocating atomic buffer\n");
+                allocateAtomicCounterMemory(grDevice, grCmdBuffer, bindPoint);
+            }
+            slot = &grCmdBuffer->bindPoint[bindPoint].atomicCounterSlot;
         } else {
             slot = getDescriptorSetSlot(grDescriptorSet, slotOffset,
                                         &shaderInfo->descriptorSetMapping[0], binding->index);
@@ -374,7 +432,7 @@ static void grCmdBufferUpdateDescriptorSets(
     }
 
     for (unsigned i = 0; i < grPipeline->stageCount; i++) {
-        updateVkDescriptorSet(grDevice, grCmdBuffer,
+        updateVkDescriptorSet(grDevice, grCmdBuffer, bindPoint,
                               grCmdBuffer->bindPoint[bindPoint].descriptorSets[i],
                               grPipeline->pipelineLayout,
                               grCmdBuffer->bindPoint[bindPoint].slotOffset,
@@ -1341,4 +1399,143 @@ GR_VOID GR_STDCALL grCmdResetEvent(
 
     VKD.vkCmdResetEvent(grCmdBuffer->commandBuffer, grEvent->event,
                         VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT);
+}
+
+GR_VOID GR_STDCALL grCmdInitAtomicCounters(
+    GR_CMD_BUFFER cmdBuffer,
+    GR_ENUM pipelineBindPoint,
+    GR_UINT startCounter,
+    GR_UINT counterCount,
+    const GR_UINT32* pData)
+{
+    LOGT("%p %d %d %d %p\n", cmdBuffer, pipelineBindPoint, startCounter, counterCount, pData);
+    GrCmdBuffer* grCmdBuffer = (GrCmdBuffer*)cmdBuffer;
+    const GrDevice* grDevice = GET_OBJ_DEVICE(grCmdBuffer);
+
+    grCmdBufferEndRenderPass(grCmdBuffer);
+
+    VkPipelineBindPoint vkBindPoint = getVkPipelineBindPoint(pipelineBindPoint);
+    if (grCmdBuffer->bindPoint[vkBindPoint].atomicCounterMemory == GR_NULL_HANDLE) {
+        allocateAtomicCounterMemory(grDevice, grCmdBuffer, vkBindPoint);
+    }
+
+    unsigned offset = startCounter * grCmdBuffer->bindPoint[vkBindPoint].atomicCounterSlot.memoryView.stride;
+    unsigned size = counterCount * sizeof(GR_UINT32);
+
+    VkBufferMemoryBarrier preTransferBarrier = {
+        .sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER,
+        .pNext = NULL,
+        .srcAccessMask = VK_ACCESS_UNIFORM_READ_BIT |
+        VK_ACCESS_SHADER_READ_BIT |
+        VK_ACCESS_SHADER_WRITE_BIT,
+        .dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
+        .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+        .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+        .buffer = grCmdBuffer->bindPoint[vkBindPoint].atomicCounterSlot.memoryView.vkBuffer,
+        .offset = offset,
+        .size = size,
+    };
+
+    VKD.vkCmdPipelineBarrier(grCmdBuffer->commandBuffer,
+                             VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, // TODO optimize
+                             VK_PIPELINE_STAGE_TRANSFER_BIT,
+                             0, 0, NULL, 1, &preTransferBarrier, 0, NULL);
+    //TODO: handle strides which are more than 4
+    grCmdUpdateMemory(
+        cmdBuffer,
+        grCmdBuffer->bindPoint[vkBindPoint].atomicCounterMemory,
+        offset,
+        size,
+        pData);
+
+    VkBufferMemoryBarrier postTransferBarrier = {
+        .sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER,
+        .pNext = NULL,
+        .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
+        .dstAccessMask = VK_ACCESS_UNIFORM_READ_BIT |
+               VK_ACCESS_SHADER_READ_BIT |
+               VK_ACCESS_SHADER_WRITE_BIT,
+        .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+        .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+        .buffer = grCmdBuffer->bindPoint[vkBindPoint].atomicCounterSlot.memoryView.vkBuffer,
+        .offset = offset,
+        .size = size,
+    };
+
+    VKD.vkCmdPipelineBarrier(grCmdBuffer->commandBuffer,
+                             VK_PIPELINE_STAGE_TRANSFER_BIT,
+                             VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, // TODO optimize
+                             0, 0, NULL, 1, &postTransferBarrier, 0, NULL);
+}
+
+GR_VOID GR_STDCALL grCmdSaveAtomicCounters(
+    GR_CMD_BUFFER cmdBuffer,
+    GR_ENUM pipelineBindPoint,
+    GR_UINT startCounter,
+    GR_UINT counterCount,
+    GR_GPU_MEMORY destMem,
+    GR_GPU_SIZE destOffset)
+{
+    LOGT("%p %d %d %d %p %d\n", cmdBuffer, pipelineBindPoint, startCounter, counterCount, destMem, destOffset);
+
+    GrCmdBuffer* grCmdBuffer = (GrCmdBuffer*)cmdBuffer;
+    const GrDevice* grDevice = GET_OBJ_DEVICE(grCmdBuffer);
+
+    grCmdBufferEndRenderPass(grCmdBuffer);
+
+    VkPipelineBindPoint vkBindPoint = getVkPipelineBindPoint(pipelineBindPoint);
+
+    if (grCmdBuffer->bindPoint[vkBindPoint].atomicCounterMemory == GR_NULL_HANDLE) {
+        LOGW("trying to save atomic counters when no counters were initialized\n");
+        allocateAtomicCounterMemory(grDevice, grCmdBuffer, vkBindPoint);
+    }
+
+    GR_MEMORY_COPY copyRegion = {
+        .srcOffset = startCounter * grCmdBuffer->bindPoint[vkBindPoint].atomicCounterSlot.memoryView.stride,
+        .copySize = counterCount * sizeof(GR_UINT32),
+        .destOffset = destOffset,
+    };
+
+    VkBufferMemoryBarrier preTransferBarrier = {
+        .sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER,
+        .pNext = NULL,
+        .srcAccessMask = VK_ACCESS_UNIFORM_READ_BIT |
+               VK_ACCESS_SHADER_READ_BIT |
+               VK_ACCESS_SHADER_WRITE_BIT,
+        .dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT,
+        .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+        .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+        .buffer = grCmdBuffer->bindPoint[vkBindPoint].atomicCounterSlot.memoryView.vkBuffer,
+        .offset = copyRegion.srcOffset,
+        .size = copyRegion.copySize,
+    };
+
+    VKD.vkCmdPipelineBarrier(grCmdBuffer->commandBuffer,
+                             VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, // TODO optimize
+                             VK_PIPELINE_STAGE_TRANSFER_BIT,
+                             0, 0, NULL, 1, &preTransferBarrier, 0, NULL);
+
+    grCmdCopyMemory(
+        cmdBuffer,
+        grCmdBuffer->bindPoint[vkBindPoint].atomicCounterMemory,
+        destMem,
+        1, &copyRegion);
+
+    VkBufferMemoryBarrier postTransferBarrier = {
+        .sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER,
+        .pNext = NULL,
+        .srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT,
+        .dstAccessMask = VK_ACCESS_UNIFORM_READ_BIT |
+               VK_ACCESS_SHADER_READ_BIT |
+               VK_ACCESS_SHADER_WRITE_BIT,
+        .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+        .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+        .buffer = grCmdBuffer->bindPoint[vkBindPoint].atomicCounterSlot.memoryView.vkBuffer,
+        .offset = copyRegion.srcOffset,
+        .size = copyRegion.copySize,
+    };
+    VKD.vkCmdPipelineBarrier(grCmdBuffer->commandBuffer,
+                             VK_PIPELINE_STAGE_TRANSFER_BIT,
+                             VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, // TODO optimize
+                             0, 0, NULL, 1, &postTransferBarrier, 0, NULL);
 }

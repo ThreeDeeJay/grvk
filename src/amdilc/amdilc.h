@@ -8,6 +8,7 @@
 
 // TODO get rid of this
 #define ILC_BASE_RESOURCE_ID    (16) // Samplers use 0-15
+#define ILC_BASE_APPEND_COUNTER_RESOURCE_ID   (0xFFFF)
 
 #define ILC_MAX_STRIDE_CONSTANTS    (8)
 

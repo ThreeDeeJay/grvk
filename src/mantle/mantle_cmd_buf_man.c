@@ -15,6 +15,12 @@ void grCmdBufferResetState(
     for (unsigned i = 0; i < grCmdBuffer->bufferViewCount; i++) {
         VKD.vkDestroyBufferView(grDevice->device, grCmdBuffer->bufferViews[i], NULL);
     }
+    if (grCmdBuffer->bindPoint[0].atomicCounterMemory != GR_NULL_HANDLE) {
+        grFreeMemory(grCmdBuffer->bindPoint[0].atomicCounterMemory);
+    }
+    if (grCmdBuffer->bindPoint[1].atomicCounterMemory != GR_NULL_HANDLE) {
+        grFreeMemory(grCmdBuffer->bindPoint[1].atomicCounterMemory);
+    }
     free(grCmdBuffer->descriptorPools);
     free(grCmdBuffer->framebuffers);
     free(grCmdBuffer->bufferViews);
