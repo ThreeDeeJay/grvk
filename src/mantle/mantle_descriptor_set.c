@@ -83,7 +83,7 @@ GR_VOID GR_STDCALL grAttachImageViewDescriptors(
             .type = SLOT_TYPE_IMAGE_VIEW,
             .imageView = {
                 .vkImageView = grImageView->imageView,
-                .vkImageLayout = getVkImageLayout(info->state),
+                .vkImageLayout = getVkImageLayout(info->state, isVkFormatDepthStencil(grImageView->format)),
             },
         };
     }
