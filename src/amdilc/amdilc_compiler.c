@@ -104,6 +104,7 @@ typedef struct {
     IlcControlFlowBlock* controlFlowBlocks;
     bool isInFunction;
     bool isAfterReturn;
+    uint8_t prefixFlag;
 } IlcCompiler;
 
 static unsigned getResourceDimensionCount(
@@ -1642,6 +1643,10 @@ static void emitFloatOp(
         break;
     }
 
+    if (compiler->prefixFlag != 0) {
+        ilcSpvPutDecoration(compiler->module, resId, SpvDecorationNoContraction, 0, NULL);
+    }
+
     storeDestination(compiler, &instr->dsts[0], resId, compiler->float4Id);
 }
 
@@ -2127,6 +2132,14 @@ static void emitFence(
                                                  SpvScopeWorkgroup);
         ilcSpvPutControlBarrier(compiler->module, executionId, memoryId, semanticsId);
     }
+}
+
+static void emitPrefix(
+    IlcCompiler* compiler,
+    const Instruction* instr)
+{
+    //TODO: maybe need to set the barrier also AFTER the instruction
+    compiler->prefixFlag = GET_BITS(instr->control, 0, 3);
 }
 
 static void emitLoad(
@@ -3200,6 +3213,9 @@ static void emitInstr(
     case IL_OP_LDS_READ_UMAX:
         emitLdsAtomicOp(compiler, instr);
         break;
+    case IL_OP_PREFIX:
+        emitPrefix(compiler, instr);
+        break;
     case IL_OP_APPEND_BUF_ALLOC:
     case IL_OP_APPEND_BUF_CONSUME:
         emitUavAppendBufAlloc(compiler, instr);
@@ -3228,6 +3244,9 @@ static void emitInstr(
     }   break;
     default:
         LOGW("unhandled instruction %d\n", instr->opcode);
+    }
+    if (instr->opcode != IL_OP_PREFIX) {
+        compiler->prefixFlag = 0;
     }
 }
 
@@ -3346,6 +3365,7 @@ IlcShader ilcCompileKernel(
         .controlFlowBlocks = NULL,
         .isInFunction = true,
         .isAfterReturn = false,
+        .prefixFlag = 0,
     };
 
     emitImplicitInputs(&compiler);
