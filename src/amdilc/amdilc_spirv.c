@@ -52,7 +52,7 @@ static void putString(
 
 static void putBuffer(
     IlcSpvBuffer* buffer,
-    IlcSpvBuffer* otherBuffer)
+    const IlcSpvBuffer* otherBuffer)
 {
     for (unsigned i = 0; i < otherBuffer->wordCount; i++) {
         putWord(buffer, otherBuffer->words[i]);
@@ -1160,4 +1160,16 @@ void ilcSpvPutDemoteToHelperInvocation(
     IlcSpvBuffer* buffer = &module->buffer[ID_CODE];
 
     putInstr(buffer, SpvOpDemoteToHelperInvocationEXT, 1);
+}
+
+void ilcSpvUnwrapBuffer(
+    IlcSpvBuffer* buffer,
+    const IlcSpvWord* src,
+    unsigned wordCount)
+{
+    IlcSpvBuffer srcBuffer = (IlcSpvBuffer) {
+        .words = src,
+        .wordCount = wordCount,
+    };
+    putBuffer(buffer, &srcBuffer);
 }
