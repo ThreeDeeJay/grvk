@@ -1539,3 +1539,49 @@ GR_VOID GR_STDCALL grCmdSaveAtomicCounters(
                              VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, // TODO optimize
                              0, 0, NULL, 1, &postTransferBarrier, 0, NULL);
 }
+
+
+GR_VOID GR_STDCALL grCmdBeginQuery(
+    GR_CMD_BUFFER cmdBuffer,
+    GR_QUERY_POOL queryPool,
+    GR_UINT slot,
+    GR_FLAGS flags)
+{
+    LOGT("%p %p %d %d\n", cmdBuffer, queryPool, slot, flags);
+
+    GrCmdBuffer* grCmdBuffer = (GrCmdBuffer*)cmdBuffer;
+    GrQueryPool* grQueryPool = (GrQueryPool*)queryPool;
+    const GrDevice* grDevice = GET_OBJ_DEVICE(grCmdBuffer);
+
+    VKD.vkCmdBeginQuery(grCmdBuffer->commandBuffer, grQueryPool->queryPool, slot,
+                        flags == GR_QUERY_IMPRECISE_DATA ? 0 : VK_QUERY_CONTROL_PRECISE_BIT);
+}
+
+GR_VOID GR_STDCALL grCmdEndQuery(
+    GR_CMD_BUFFER cmdBuffer,
+    GR_QUERY_POOL queryPool,
+    GR_UINT slot)
+{
+    LOGT("%p %p %d\n", cmdBuffer, queryPool, slot);
+
+    GrCmdBuffer* grCmdBuffer = (GrCmdBuffer*)cmdBuffer;
+    GrQueryPool* grQueryPool = (GrQueryPool*)queryPool;
+    const GrDevice* grDevice = GET_OBJ_DEVICE(grCmdBuffer);
+
+    VKD.vkCmdEndQuery(grCmdBuffer->commandBuffer, grQueryPool->queryPool, slot);
+}
+
+GR_VOID GR_STDCALL grCmdResetQueryPool(
+    GR_CMD_BUFFER cmdBuffer,
+    GR_QUERY_POOL queryPool,
+    GR_UINT startQuery,
+    GR_UINT queryCount)
+{
+    LOGT("%p %p %d %d\n", cmdBuffer, queryPool, startQuery, queryCount);
+
+    GrCmdBuffer* grCmdBuffer = (GrCmdBuffer*)cmdBuffer;
+    GrQueryPool* grQueryPool = (GrQueryPool*)queryPool;
+    const GrDevice* grDevice = GET_OBJ_DEVICE(grCmdBuffer);
+
+    VKD.vkCmdResetQueryPool(grCmdBuffer->commandBuffer, grQueryPool->queryPool, startQuery, queryCount);
+}
