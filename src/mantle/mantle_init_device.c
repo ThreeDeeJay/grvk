@@ -523,7 +523,14 @@ GR_RESULT GR_STDCALL grCreateDevice(
         .computeQueueFamilyIndex = computeQueueFamilyIndex,
         .dmaQueueFamilyIndex = dmaQueueFamilyIndex,
         .grBorderColorPalette = NULL,
+        .renderPassPool = {
+            .renderPasses = NULL,
+            .renderPassCount = 0,
+            .renderPassMutex = {},
+        },
     };
+
+    InitializeCriticalSection(&grDevice->renderPassPool.renderPassMutex);
 
     *pDevice = (GR_DEVICE)grDevice;
 
@@ -552,6 +559,14 @@ GR_RESULT GR_STDCALL grDestroyDevice(
         return GR_ERROR_INVALID_OBJECT_TYPE;
     }
 
+    // handle render pass context
+    EnterCriticalSection(&grDevice->renderPassPool.renderPassMutex);
+    for (unsigned i = 0; i < grDevice->renderPassPool.renderPassCount; ++i) {
+        VKD.vkDestroyRenderPass(grDevice->device, grDevice->renderPassPool.renderPasses[i].renderPass, NULL);
+    }
+    LeaveCriticalSection(&grDevice->renderPassPool.renderPassMutex);
+
+    DeleteCriticalSection(&grDevice->renderPassPool.renderPassMutex);
     VKD.vkDestroyDevice(grDevice->device, NULL);
     free(grDevice);
 
