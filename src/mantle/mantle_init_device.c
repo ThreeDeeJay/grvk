@@ -469,6 +469,8 @@ GR_RESULT GR_STDCALL grCreateDevice(
             .multiViewport = VK_TRUE,
             .samplerAnisotropy = VK_TRUE,
             .fragmentStoresAndAtomics = VK_TRUE,
+            .shaderStorageImageReadWithoutFormat = VK_TRUE,
+            .shaderStorageImageWriteWithoutFormat = VK_TRUE,
             .occlusionQueryPrecise = VK_TRUE,
         },
     };
