@@ -41,6 +41,12 @@ GR_RESULT GR_STDCALL grDestroyObject(
 
         grClearDescriptorSetSlots(grDescriptorSet, 0, grDescriptorSet->slotCount);
         free(grDescriptorSet->slots);
+        if (grDescriptorSet->hostDescriptorPool != VK_NULL_HANDLE) {
+            VKD.vkDestroyDescriptorPool(grDevice->device, grDescriptorSet->hostDescriptorPool, NULL);
+        }
+        if (grDescriptorSet->descriptorSetLayout != VK_NULL_HANDLE) {
+            VKD.vkDestroyDescriptorSetLayout(grDevice->device, grDescriptorSet->descriptorSetLayout, NULL);
+        }
     }   break;
     case GR_OBJ_TYPE_IMAGE: {
         GrImage* grImage = (GrImage*)grObject;

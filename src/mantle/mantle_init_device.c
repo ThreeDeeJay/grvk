@@ -545,9 +545,57 @@ GR_RESULT GR_STDCALL grCreateDevice(
         goto bail;
     }
 
+    unsigned extensionCount = 0;
+    VkExtensionProperties* extensionProperties = NULL;
+    if (vki.vkEnumerateDeviceExtensionProperties(grPhysicalGpu->physicalDevice, NULL, &extensionCount, NULL) != VK_SUCCESS) {
+        LOGE("vkEnumerateDeviceExtensionProperties failed\n");
+        res = GR_ERROR_INITIALIZATION_FAILED;
+        goto bail;
+    }
+    extensionProperties = (VkExtensionProperties*)malloc(sizeof(VkExtensionProperties) * extensionCount);
+    if (extensionProperties == NULL) {
+        res = GR_ERROR_INITIALIZATION_FAILED;
+        goto bail;
+    }
+    if (vki.vkEnumerateDeviceExtensionProperties(grPhysicalGpu->physicalDevice, NULL, &extensionCount, extensionProperties) != VK_SUCCESS) {
+        LOGE("vkEnumerateDeviceExtensionProperties failed\n");
+        res = GR_ERROR_INITIALIZATION_FAILED;
+        goto bail;
+    }
+
+    const char *deviceExtensions[] = {
+        VK_EXT_CUSTOM_BORDER_COLOR_EXTENSION_NAME,
+        VK_EXT_EXTENDED_DYNAMIC_STATE_EXTENSION_NAME,
+        VK_EXT_SHADER_DEMOTE_TO_HELPER_INVOCATION_EXTENSION_NAME,
+        VK_KHR_SWAPCHAIN_EXTENSION_NAME,
+        NULL,
+        NULL,
+    };
+
+    bool mutableDescriptorsExtensionSupported = false;
+    bool descriptorIndexingSupported = false;
+    unsigned enabledDeviceExtensionCount = COUNT_OF(deviceExtensions) - 2;
+    for (unsigned i = 0; i < extensionCount; ++i) {
+        if (strcmp(extensionProperties[i].extensionName, VK_VALVE_MUTABLE_DESCRIPTOR_TYPE_EXTENSION_NAME) == 0) {
+            mutableDescriptorsExtensionSupported = true;
+        } else if (strcmp(extensionProperties[i].extensionName, VK_EXT_DESCRIPTOR_INDEXING_EXTENSION_NAME) == 0) {
+            descriptorIndexingSupported = true;
+        }
+    }
+
+    bool mutableDescriptorsSupported = mutableDescriptorsExtensionSupported && descriptorIndexingSupported;
+    if (mutableDescriptorsSupported) {
+            deviceExtensions[enabledDeviceExtensionCount++] = VK_EXT_DESCRIPTOR_INDEXING_EXTENSION_NAME;
+            deviceExtensions[enabledDeviceExtensionCount++] = VK_VALVE_MUTABLE_DESCRIPTOR_TYPE_EXTENSION_NAME;
+    }
+    VkPhysicalDeviceMutableDescriptorTypeFeaturesVALVE mutableDescriptorTypeFeatures = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MUTABLE_DESCRIPTOR_TYPE_FEATURES_VALVE,
+        .pNext = NULL,
+        .mutableDescriptorType = mutableDescriptorsSupported ? VK_TRUE : VK_FALSE,
+    };
     VkPhysicalDeviceCustomBorderColorFeaturesEXT customBorderColor = {
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CUSTOM_BORDER_COLOR_FEATURES_EXT,
-        .pNext = NULL,
+        .pNext = &mutableDescriptorTypeFeatures,
         .customBorderColors = VK_TRUE,
         .customBorderColorWithoutFormat = VK_TRUE,
     };
@@ -564,6 +612,8 @@ GR_RESULT GR_STDCALL grCreateDevice(
     VkPhysicalDeviceVulkan12Features vulkan12DeviceFeatures = {
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES,
         .pNext = &demoteToHelperInvocation,
+        .descriptorIndexing = mutableDescriptorsSupported ? VK_TRUE : VK_FALSE,
+        .descriptorBindingPartiallyBound = mutableDescriptorsSupported ? VK_TRUE : VK_FALSE,
         .samplerMirrorClampToEdge = VK_TRUE,
         .separateDepthStencilLayouts = VK_TRUE,
     };
@@ -591,13 +641,6 @@ GR_RESULT GR_STDCALL grCreateDevice(
         },
     };
 
-    const char *deviceExtensions[] = {
-        VK_EXT_CUSTOM_BORDER_COLOR_EXTENSION_NAME,
-        VK_EXT_EXTENDED_DYNAMIC_STATE_EXTENSION_NAME,
-        VK_EXT_SHADER_DEMOTE_TO_HELPER_INVOCATION_EXTENSION_NAME,
-        VK_KHR_SWAPCHAIN_EXTENSION_NAME,
-    };
-
     const VkDeviceCreateInfo createInfo = {
         .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
         .pNext = &deviceFeatures,
@@ -606,7 +649,7 @@ GR_RESULT GR_STDCALL grCreateDevice(
         .pQueueCreateInfos = queueCreateInfos,
         .enabledLayerCount = 0,
         .ppEnabledLayerNames = NULL,
-        .enabledExtensionCount = COUNT_OF(deviceExtensions),
+        .enabledExtensionCount = enabledDeviceExtensionCount,
         .ppEnabledExtensionNames = deviceExtensions,
         .pEnabledFeatures = NULL,
     };
@@ -655,6 +698,7 @@ GR_RESULT GR_STDCALL grCreateDevice(
             .clearRenderPassCount = 0,
             .clearRenderPassLock = SRWLOCK_INIT,
         },
+        .mutableDescriptorsSupported = mutableDescriptorsSupported,
     };
 
     // Allow queue muxing when the driver doesn't expose certain queue types
@@ -670,6 +714,9 @@ GR_RESULT GR_STDCALL grCreateDevice(
     *pDevice = (GR_DEVICE)grDevice;
 
 bail:
+    if (extensionProperties != NULL) {
+        free(extensionProperties);
+    }
     for (int i = 0; i < pCreateInfo->queueRecordCount; i++) {
         free((void*)queueCreateInfos[i].pQueuePriorities);
     }

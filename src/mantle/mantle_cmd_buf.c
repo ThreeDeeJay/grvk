@@ -507,6 +507,130 @@ static VkDescriptorPool getVkDescriptorPool(
     return descriptorPool;
 }
 
+static void copyDescriptorSetSlots(
+    GrCmdBuffer* grCmdBuffer,
+    const GrDescriptorSet* grDescriptorSet,
+    unsigned slotOffset,
+    VkPipelineLayout vkPipelineLayout,
+    const GrDescriptorSetMapping* pipelineDescriptorSetInfo,
+    VkDescriptorSet dstSet);
+
+static void copyDescriptorSetSlot(
+    GrCmdBuffer* grCmdBuffer,
+    VkDescriptorSet hostDescriptorSet,
+    const DescriptorSetSlot* slot,
+    unsigned slotIndex,
+    VkPipelineLayout vkPipelineLayout,
+    const GrPipelineDescriptorSlotInfo* descriptorSlotInfo,
+    VkDescriptorSet dstSet)
+{
+    LOGT("%p %p %p %p %p\n",
+         grCmdBuffer,
+         slot,
+         vkPipelineLayout,
+         descriptorSlotInfo,
+         dstSet);
+    GrDevice* grDevice = GET_OBJ_DEVICE(grCmdBuffer);
+    if (descriptorSlotInfo->slotObjectType == GR_SLOT_UNUSED) {
+        return;
+    } else if (descriptorSlotInfo->slotObjectType == GR_SLOT_NEXT_DESCRIPTOR_SET) {
+        copyDescriptorSetSlots(grCmdBuffer,
+                               slot->nested.nextSet,
+                               slot->nested.slotOffset,
+                               vkPipelineLayout,
+                               descriptorSlotInfo->pNextLevelSet,
+                               dstSet);
+        return;
+    }
+    VkCopyDescriptorSet descriptorCopy = (VkCopyDescriptorSet) {
+        .sType = VK_STRUCTURE_TYPE_COPY_DESCRIPTOR_SET,
+        .pNext = NULL,
+        .srcSet = hostDescriptorSet,
+        .srcBinding = 0,// set below
+        .srcArrayElement = slotIndex,
+        .dstSet = dstSet,
+        .dstBinding = descriptorSlotInfo->bindingIndex,
+        .dstArrayElement = 0,
+        .descriptorCount = 1,
+    };
+    if (descriptorSlotInfo->descriptorType == VK_DESCRIPTOR_TYPE_SAMPLER) {
+        if (slot->type != SLOT_TYPE_SAMPLER) {
+            LOGE("unexpected slot type %d for descriptor type %d, binding index %d, descriptor index %d\n",
+                 slot->type, descriptorSlotInfo->descriptorType, descriptorSlotInfo->bindingIndex, descriptorSlotInfo->descriptorSlotIndex);
+            assert(false);
+        }
+
+        descriptorCopy.srcBinding = MUTABLE_DESCRIPTOR_SAMPLER_BINDING_ID;
+    } else if (descriptorSlotInfo->descriptorType == VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE ||
+               descriptorSlotInfo->descriptorType == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE) {
+        if (slot->type != SLOT_TYPE_IMAGE) {
+            LOGE("unexpected slot type %d for descriptor type %d, binding index %d, descriptor index %d\n",
+                 slot->type, descriptorSlotInfo->descriptorType, descriptorSlotInfo->bindingIndex, descriptorSlotInfo->descriptorSlotIndex);
+            assert(false);
+        }
+
+        descriptorCopy.srcBinding = MUTABLE_DESCRIPTOR_BASE_BINDING_ID;
+    } else if (descriptorSlotInfo->descriptorType == VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER ||
+               descriptorSlotInfo->descriptorType == VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER) {
+        if (slot->type != SLOT_TYPE_BUFFER) {
+            LOGE("unexpected slot type %d for descriptor type %d, binding index %d, descriptor index %d\n",
+                 slot->type, descriptorSlotInfo->descriptorType, descriptorSlotInfo->bindingIndex, descriptorSlotInfo->descriptorSlotIndex);
+            assert(false);
+        }
+
+        descriptorCopy.srcBinding = MUTABLE_DESCRIPTOR_BUFFER_VIEW_BINDING_ID;
+    } else if (descriptorSlotInfo->descriptorType == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER) {
+        if (slot->type != SLOT_TYPE_BUFFER) {
+            LOGE("unexpected slot type %d for descriptor type %d, binding index %d, descriptor index %d\n",
+                 slot->type, descriptorSlotInfo->descriptorType, descriptorSlotInfo->bindingIndex, descriptorSlotInfo->descriptorSlotIndex);
+            assert(false);
+        }
+
+        descriptorCopy.srcBinding = MUTABLE_DESCRIPTOR_BASE_BINDING_ID;
+        if (descriptorSlotInfo->strideIndex >= 0) {
+            LOGT("pushing constants to %d\n", descriptorSlotInfo->strideIndex);
+            // Pass memory view stride through push constants
+            uint32_t stride = slot->buffer.stride;
+            VKD.vkCmdPushConstants(grCmdBuffer->commandBuffer, vkPipelineLayout,
+                                   VK_SHADER_STAGE_VERTEX_BIT,
+                                   descriptorSlotInfo->strideIndex * sizeof(uint32_t),
+                                   sizeof(uint32_t), &stride);
+        }
+    } else {
+        LOGE("unhandled descriptor type %d\n", descriptorSlotInfo->descriptorType);
+        assert(false);
+    }
+
+    VKD.vkUpdateDescriptorSets(grDevice->device, 0, NULL, 1, &descriptorCopy);
+}
+
+static void copyDescriptorSetSlots(
+    GrCmdBuffer* grCmdBuffer,
+    const GrDescriptorSet* grDescriptorSet,
+    unsigned slotOffset,
+    VkPipelineLayout vkPipelineLayout,
+    const GrDescriptorSetMapping* pipelineDescriptorSetInfo,
+    VkDescriptorSet dstSet)
+{
+    for (unsigned i = 0; i < pipelineDescriptorSetInfo->descriptorSlotCount; i++) {
+        const GrPipelineDescriptorSlotInfo* descriptorSlotInfo = &pipelineDescriptorSetInfo->pDescriptorInfo[i];
+        const DescriptorSetSlot* slot = &grDescriptorSet->slots[slotOffset + descriptorSlotInfo->descriptorSlotIndex];
+        if (descriptorSlotInfo->slotObjectType == GR_SLOT_NEXT_DESCRIPTOR_SET) {
+            LOGT("filling nested descriptor slot %d\n", descriptorSlotInfo->descriptorSlotIndex);
+        } else {
+            LOGT("filling descriptor slot %d, binding %d, type %d\n", descriptorSlotInfo->descriptorSlotIndex, pipelineDescriptorSetInfo->pDescriptorInfo[i].bindingIndex, pipelineDescriptorSetInfo->pDescriptorInfo[i].descriptorType);
+        }
+        copyDescriptorSetSlot(
+            grCmdBuffer,
+            grDescriptorSet->hostDescriptorSet,
+            slot,
+            slotOffset + descriptorSlotInfo->descriptorSlotIndex,
+            vkPipelineLayout,
+            descriptorSlotInfo,
+            dstSet);
+    }
+}
+
 static void fillDescriptorSetSlots(
     GrCmdBuffer* grCmdBuffer,
     const GrDescriptorSet* grDescriptorSet,
@@ -555,9 +679,16 @@ static void fillDescriptorSetSlot(
         .pBufferInfo = NULL, // Set below
         .pTexelBufferView = NULL, // Set below
     };
-    if (descriptorSlotInfo->descriptorType == VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE ||
-               descriptorSlotInfo->descriptorType == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE ||
-               descriptorSlotInfo->descriptorType == VK_DESCRIPTOR_TYPE_SAMPLER) {
+    if (descriptorSlotInfo->descriptorType == VK_DESCRIPTOR_TYPE_SAMPLER) {
+        if (slot->type != SLOT_TYPE_SAMPLER) {
+            LOGE("unexpected slot type %d for descriptor type %d, binding index %d, descriptor index %d\n",
+                 slot->type, descriptorSlotInfo->descriptorType, descriptorSlotInfo->bindingIndex, descriptorSlotInfo->descriptorSlotIndex);
+            assert(false);
+        }
+
+        descriptorWrite.pImageInfo = &slot->image.imageInfo;
+    } else if (descriptorSlotInfo->descriptorType == VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE ||
+               descriptorSlotInfo->descriptorType == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE) {
         if (slot->type != SLOT_TYPE_IMAGE) {
             LOGE("unexpected slot type %d for descriptor type %d, binding index %d, descriptor index %d\n",
                  slot->type, descriptorSlotInfo->descriptorType, descriptorSlotInfo->bindingIndex, descriptorSlotInfo->descriptorSlotIndex);
@@ -649,14 +780,23 @@ static void updateVkDescriptorSet(
     }
     const GrDynamicMemoryViewSlot* dynamicMapping = &shaderInfo->dynamicMemoryViewMapping;
 
-    fillDescriptorSetSlots(
-        grCmdBuffer,
-        grDescriptorSet,
-        slotOffset,
-        vkPipelineLayout,
-        &shaderInfo->descriptorSetMapping[0],
-        vkDescriptorSet);
-
+    if (grDevice->mutableDescriptorsSupported) {
+        copyDescriptorSetSlots(
+            grCmdBuffer,
+            grDescriptorSet,
+            slotOffset,
+            vkPipelineLayout,
+            &shaderInfo->descriptorSetMapping[0],
+            vkDescriptorSet);
+    } else {
+        fillDescriptorSetSlots(
+            grCmdBuffer,
+            grDescriptorSet,
+            slotOffset,
+            vkPipelineLayout,
+            &shaderInfo->descriptorSetMapping[0],
+            vkDescriptorSet);
+    }
     if (dynamicMapping->slotObjectType != GR_SLOT_UNUSED) {
         if (dynamicMemoryView == NULL) {
             LOGE("dynamic memory view is not set despite the fact it's needed\n");

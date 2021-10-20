@@ -14,6 +14,12 @@
 #define UNIVERSAL_ATOMIC_COUNTERS_COUNT (512)
 #define COMPUTE_ATOMIC_COUNTERS_COUNT   (1024)
 
+#define MUTABLE_DESCRIPTOR_BASE_BINDING_ID 0
+#define MUTABLE_DESCRIPTOR_BUFFER_VIEW_BINDING_ID 1
+// until mutable samplers will be implemented by RADV, this will remain
+#define MUTABLE_DESCRIPTOR_SAMPLER_BINDING_ID 2
+
+
 #define GET_OBJ_TYPE(obj) \
     (((GrBaseObject*)(obj))->grObjType)
 
@@ -50,6 +56,7 @@ typedef enum _GrObjectType {
 typedef enum _DescriptorSetSlotType
 {
     SLOT_TYPE_NONE,
+    SLOT_TYPE_SAMPLER,
     SLOT_TYPE_IMAGE,
     SLOT_TYPE_BUFFER,
     SLOT_TYPE_NESTED,
@@ -217,6 +224,10 @@ typedef struct _GrDescriptorSet {
     GrObject grObj;
     unsigned slotCount;
     DescriptorSetSlot* slots;
+    VkDescriptorPool hostDescriptorPool;
+    VkDescriptorSet hostDescriptorSet;
+    //TODO: use VK_DESCRIPTOR_BINDING_VARIABLE_DESCRIPTOR_COUNT_BIT_EXT and move this layout to the device
+    VkDescriptorSetLayout descriptorSetLayout;
 } GrDescriptorSet;
 
 typedef struct _GrRenderPassState {
@@ -261,6 +272,7 @@ typedef struct _GrDevice {
     VkBuffer computeAtomicCounterBuffer;
     GrBorderColorPalette* grBorderColorPalette;
     GrRenderPassPool renderPassPool;
+    bool mutableDescriptorsSupported;
 } GrDevice;
 
 typedef struct _GrEvent {
