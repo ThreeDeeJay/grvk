@@ -123,6 +123,7 @@ typedef struct {
     IlcSpvId float4Id;
     IlcSpvId boolId;
     IlcSpvId bool4Id;
+    IlcSpvId uint64Id;
     unsigned currentStrideIndex;
     unsigned inputArraySize;
     IlcSpvWord inputControlPointSize;
@@ -1612,6 +1613,53 @@ static void emitUav(
     addResource(compiler, &resource);
 }
 
+// creates push constant structure
+const IlcResource* createPushConstant(
+    IlcCompiler* compiler,
+    bool createShortVersion)
+{
+    IlcSpvId twoId = ilcSpvPutConstant(compiler->module, compiler->intId, 2);
+    IlcSpvId lengthId, arrayId;
+
+    IlcSpvId descriptorSetAddressId = ilcSpvPutArrayType(compiler->module, compiler->uint64Id, twoId);
+    if (!createShortVersion) {
+        lengthId = ilcSpvPutConstant(compiler->module, compiler->intId,
+                                     ILC_MAX_STRIDE_CONSTANTS);
+        arrayId = ilcSpvPutArrayType(compiler->module, compiler->intId, lengthId);
+    }
+    IlcSpvId structFields[] = { descriptorSetAddressId, arrayId };
+    IlcSpvId structId = ilcSpvPutStructType(compiler->module, createShortVersion ? 1 : 2, structFields);
+    IlcSpvId pcId = emitVariable(compiler, structId, SpvStorageClassPushConstant);
+
+    IlcSpvWord descriptorSetAddrStride = sizeof(uint64_t);
+    IlcSpvWord arrayStride = sizeof(uint32_t);
+    IlcSpvWord descriptorSetAddrOffset = 0;
+    IlcSpvWord memberOffset = sizeof(uint64_t) * 2;
+    ilcSpvPutDecoration(compiler->module, descriptorSetAddressId, SpvDecorationArrayStride,
+                        1, &descriptorSetAddrStride);
+    ilcSpvPutDecoration(compiler->module, structId, SpvDecorationBlock, 0, NULL);
+    ilcSpvPutMemberDecoration(compiler->module, structId, 0, SpvDecorationOffset,
+                              1, &descriptorSetAddrOffset);
+    if (!createShortVersion) {
+        ilcSpvPutDecoration(compiler->module, arrayId, SpvDecorationArrayStride,
+                            1, &arrayStride);
+        ilcSpvPutMemberDecoration(compiler->module, structId, 1, SpvDecorationOffset,
+                                  1, &memberOffset);
+    }
+
+    const IlcResource pushConstantsResource = {
+        .resType = RES_TYPE_PUSH_CONSTANTS,
+        .id = pcId,
+        .typeId = 0,
+        .texelTypeId = 0,
+        .ilId = 0,
+        .ilType = IL_USAGE_PIXTEX_UNKNOWN,
+        .strideId = 0,
+    };
+
+    return addResource(compiler, &pushConstantsResource);
+}
+
 static void emitSrv(
     IlcCompiler* compiler,
     const Instruction* instr)
@@ -1655,37 +1703,13 @@ static void emitSrv(
 
         if (pcResource == NULL) {
             // Lazily create push constants resource
-            IlcSpvId lengthId = ilcSpvPutConstant(compiler->module, compiler->intId,
-                                                  ILC_MAX_STRIDE_CONSTANTS);
-            IlcSpvId arrayId = ilcSpvPutArrayType(compiler->module, compiler->intId, lengthId);
-            IlcSpvId structId = ilcSpvPutStructType(compiler->module, 1, &arrayId);
-            IlcSpvId pcId = emitVariable(compiler, structId, SpvStorageClassPushConstant);
-
-            IlcSpvWord arrayStride = sizeof(uint32_t);
-            IlcSpvWord memberOffset = 0;
-            ilcSpvPutDecoration(compiler->module, arrayId, SpvDecorationArrayStride,
-                                1, &arrayStride);
-            ilcSpvPutDecoration(compiler->module, structId, SpvDecorationBlock, 0, NULL);
-            ilcSpvPutMemberDecoration(compiler->module, structId, 0, SpvDecorationOffset,
-                                      1, &memberOffset);
-
-            const IlcResource pushConstantsResource = {
-                .resType = RES_TYPE_PUSH_CONSTANTS,
-                .id = pcId,
-                .typeId = 0,
-                .texelTypeId = 0,
-                .ilId = 0,
-                .ilType = IL_USAGE_PIXTEX_UNKNOWN,
-                .strideId = 0,
-            };
-
-            pcResource = addResource(compiler, &pushConstantsResource);
+            pcResource = createPushConstant(compiler, false);
         }
 
         IlcSpvId ptrTypeId = ilcSpvPutPointerType(compiler->module, SpvStorageClassPushConstant,
                                                   compiler->intId);
         IlcSpvId indexesId[] = {
-            ilcSpvPutConstant(compiler->module, compiler->intId, 0),
+            ilcSpvPutConstant(compiler->module, compiler->intId, 1),
             ilcSpvPutConstant(compiler->module, compiler->intId, compiler->currentStrideIndex),
         };
         IlcSpvId ptrId = ilcSpvPutAccessChain(compiler->module, ptrTypeId, pcResource->id,
@@ -4045,6 +4069,14 @@ static void emitEntryPoint(
         ilcSpvPutCapability(compiler->module, SpvCapabilityTessellation);
         break;
     }
+    // TODO: do not use this if not supported
+    ilcSpvPutCapability(compiler->module, SpvCapabilityInt64);
+    const IlcResource* pcResource = findResource(compiler, RES_TYPE_PUSH_CONSTANTS, 0);
+
+    if (pcResource == NULL) {
+        // Lazily create push constants resource
+        pcResource = createPushConstant(compiler, true);
+    }
 
     unsigned interfaceCount = compiler->regCount +
                               compiler->resourceCount +
@@ -4137,6 +4169,7 @@ IlcShader ilcCompileKernel(
         .float4Id = ilcSpvPutVectorType(&module, floatId, 4),
         .boolId = boolId,
         .bool4Id = ilcSpvPutVectorType(&module, boolId, 4),
+        .uint64Id = ilcSpvPutIntTypeWidth(&module, 64, false),
         .currentStrideIndex = 0,
         .inputArraySize = 0,
         .inputControlPointSize = 0,

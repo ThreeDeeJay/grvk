@@ -97,4 +97,9 @@ IlcRecompiledShader ilcRecompileKernel(
     const unsigned* inputPassthroughLocations,
     unsigned passthroughCount);
 
+IlcRecompiledShader ilcRecompileKernelNestedSets(
+    const uint32_t* spirvWords,
+    unsigned wordCount,
+    const GrPipelineShaderInfo* shaderInfo);
+
 #endif // AMDILC_INTERNAL_H_

@@ -38,6 +38,11 @@ typedef struct {
     IlcSpvBuffer buffer[ID_MAX];
 } IlcSpvModule;
 
+void ilcSpvPutMemoryModel(
+    IlcSpvModule* module,
+    IlcSpvWord addressing,
+    IlcSpvWord memory);
+
 void ilcSpvInit(
     IlcSpvModule* module);
 
@@ -93,6 +98,11 @@ IlcSpvId ilcSpvPutIntType(
     IlcSpvModule* module,
     bool isSigned);
 
+IlcSpvId ilcSpvPutIntTypeWidth(
+    IlcSpvModule* module,
+    IlcSpvWord width,
+    bool isSigned);
+
 IlcSpvId ilcSpvPutFloatType(
     IlcSpvModule* module);
 
@@ -137,6 +147,17 @@ IlcSpvId ilcSpvPutPointerType(
     IlcSpvModule* module,
     IlcSpvWord storageClass,
     IlcSpvId typeId);
+
+IlcSpvId ilcSpvPutPointerTypeWithResult(
+    IlcSpvModule* module,
+    IlcSpvId resultId,
+    IlcSpvWord storageClass,
+    IlcSpvId typeId);
+
+void ilcSpvPutForwardPointer(
+    IlcSpvModule* module,
+    IlcSpvId typeId,
+    IlcSpvWord storageClass);
 
 IlcSpvId ilcSpvPutFunctionType(
     IlcSpvModule* module,
@@ -189,6 +210,12 @@ IlcSpvId ilcSpvPutVariable(
     IlcSpvId resultTypeId,
     IlcSpvWord storageClass);
 
+IlcSpvId ilcSpvPutVariableWithResult(
+    IlcSpvModule* module,
+    IlcSpvId resultTypeId,
+    IlcSpvId resultId,
+    IlcSpvWord storageClass);
+
 IlcSpvId ilcSpvPutVariableWithInitializer(
     IlcSpvModule* module,
     IlcSpvId resultTypeId,
@@ -202,9 +229,31 @@ IlcSpvId ilcSpvPutImageTexelPointer(
     IlcSpvId coordinateId,
     IlcSpvId sampleId);
 
+IlcSpvId ilcSpvPutImageTexelPointerWithResult(
+    IlcSpvModule* module,
+    IlcSpvId resultTypeId,
+    IlcSpvId resultId,
+    IlcSpvId imageId,
+    IlcSpvId coordinateId,
+    IlcSpvId sampleId);
+
 IlcSpvId ilcSpvPutLoad(
     IlcSpvModule* module,
     IlcSpvId typeId,
+    IlcSpvId pointerId);
+
+IlcSpvId ilcSpvPutLoadWithMemoryOperands(
+    IlcSpvModule* module,
+    IlcSpvId typeId,
+    IlcSpvId pointerId,
+    SpvMemoryAccessMask mask,
+    unsigned operandCount,
+    const IlcSpvWord* operands);
+
+IlcSpvId ilcSpvPutLoadWithResult(
+    IlcSpvModule* module,
+    IlcSpvId typeId,
+    IlcSpvId resultId,
     IlcSpvId pointerId);
 
 void ilcSpvPutStore(
@@ -215,6 +264,14 @@ void ilcSpvPutStore(
 IlcSpvId ilcSpvPutAccessChain(
     IlcSpvModule* module,
     IlcSpvId resultTypeId,
+    IlcSpvId baseId,
+    unsigned indexIdCount,
+    const IlcSpvId* indexIds);
+
+IlcSpvId ilcSpvPutAccessChainWithResult(
+    IlcSpvModule* module,
+    IlcSpvId resultTypeId,
+    IlcSpvId resultId,
     IlcSpvId baseId,
     unsigned indexIdCount,
     const IlcSpvId* indexIds);
@@ -437,6 +494,10 @@ IlcSpvId ilcSpvPutGLSLOp(
 
 void ilcSpvPutDemoteToHelperInvocation(
     IlcSpvModule* module);
+
+IlcSpvId ilcSpvFindTypeIdByPointer(
+    IlcSpvModule* module,
+    IlcSpvId ptrTypeId);
 
 void ilcSpvUnwrapBuffer(
     IlcSpvBuffer* buffer,

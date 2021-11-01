@@ -182,7 +182,7 @@ static void putExtInstImport(
     putString(buffer, name);
 }
 
-static void putMemoryModel(
+void ilcSpvPutMemoryModel(
     IlcSpvModule* module,
     IlcSpvWord addressing,
     IlcSpvWord memory)
@@ -205,7 +205,7 @@ void ilcSpvInit(
 
     ilcSpvPutCapability(module, SpvCapabilityShader);
     putExtInstImport(module, module->glsl450ImportId, "GLSL.std.450");
-    putMemoryModel(module, SpvAddressingModelLogical, SpvMemoryModelGLSL450);
+    ilcSpvPutMemoryModel(module, SpvAddressingModelLogical, SpvMemoryModelGLSL450);
 }
 
 void ilcSpvFinish(
@@ -342,7 +342,15 @@ IlcSpvId ilcSpvPutIntType(
     IlcSpvModule* module,
     bool isSigned)
 {
-    const IlcSpvWord args[2] = { 32, isSigned };
+    return ilcSpvPutIntTypeWidth(module, 32, isSigned);
+}
+
+IlcSpvId ilcSpvPutIntTypeWidth(
+    IlcSpvModule* module,
+    IlcSpvWord width,
+    bool isSigned)
+{
+    const IlcSpvWord args[2] = { width, isSigned };
 
     return putType(module, SpvOpTypeInt, 2, args, false, false);
 }
@@ -435,6 +443,32 @@ IlcSpvId ilcSpvPutPointerType(
     const IlcSpvWord args[] = { storageClass, typeId };
 
     return putType(module, SpvOpTypePointer, 2, args, true, false);
+}
+
+IlcSpvId ilcSpvPutPointerTypeWithResult(
+    IlcSpvModule* module,
+    IlcSpvId resultId,
+    IlcSpvWord storageClass,
+    IlcSpvId typeId)
+{
+    IlcSpvBuffer* buffer = &module->buffer[ID_TYPES_WITH_CONSTANTS];
+    putInstr(buffer, SpvOpTypePointer, 4);
+    putWord(buffer, resultId);
+    putWord(buffer, storageClass);
+    putWord(buffer, typeId);
+
+    return resultId;
+}
+
+void ilcSpvPutForwardPointer(
+    IlcSpvModule* module,
+    IlcSpvId typeId,
+    IlcSpvWord storageClass)
+{
+    IlcSpvBuffer* buffer = &module->buffer[ID_TYPES_WITH_CONSTANTS];
+    putInstr(buffer, SpvOpTypeForwardPointer, 3);
+    putWord(buffer, typeId);
+    putWord(buffer, storageClass);
 }
 
 IlcSpvId ilcSpvPutFunctionType(
@@ -549,14 +583,22 @@ IlcSpvId ilcSpvPutVariable(
     IlcSpvId resultTypeId,
     IlcSpvWord storageClass)
 {
+    return ilcSpvPutVariableWithResult(module, resultTypeId, ilcSpvAllocId(module), storageClass);
+}
+
+IlcSpvId ilcSpvPutVariableWithResult(
+    IlcSpvModule* module,
+    IlcSpvId resultTypeId,
+    IlcSpvId resultId,
+    IlcSpvWord storageClass)
+{
     IlcSpvBuffer* buffer = &module->buffer[ID_VARIABLES];
 
-    IlcSpvId id = ilcSpvAllocId(module);
     putInstr(buffer, SpvOpVariable, 4);
     putWord(buffer, resultTypeId);
-    putWord(buffer, id);
+    putWord(buffer, resultId);
     putWord(buffer, storageClass);
-    return id;
+    return resultId;
 }
 
 IlcSpvId ilcSpvPutVariableWithInitializer(
@@ -595,19 +637,69 @@ IlcSpvId ilcSpvPutImageTexelPointer(
     return id;
 }
 
+IlcSpvId ilcSpvPutImageTexelPointerWithResult(
+    IlcSpvModule* module,
+    IlcSpvId resultTypeId,
+    IlcSpvId resultId,
+    IlcSpvId imageId,
+    IlcSpvId coordinateId,
+    IlcSpvId sampleId)
+{
+    IlcSpvBuffer* buffer = &module->buffer[ID_CODE];
+
+    putInstr(buffer, SpvOpImageTexelPointer, 6);
+    putWord(buffer, resultTypeId);
+    putWord(buffer, resultId);
+    putWord(buffer, imageId);
+    putWord(buffer, coordinateId);
+    putWord(buffer, sampleId);
+    return resultId;
+}
+
+
 IlcSpvId ilcSpvPutLoad(
     IlcSpvModule* module,
     IlcSpvId typeId,
     IlcSpvId pointerId)
 {
-    IlcSpvBuffer* buffer = &module->buffer[ID_CODE];
-
     IlcSpvId id = ilcSpvAllocId(module);
-    putInstr(buffer, SpvOpLoad, 4);
+    return ilcSpvPutLoadWithResult(module, typeId, id, pointerId);
+}
+
+IlcSpvId ilcSpvPutLoadWithMemoryOperands(
+    IlcSpvModule* module,
+    IlcSpvId typeId,
+    IlcSpvId pointerId,
+    SpvMemoryAccessMask mask,
+    unsigned operandCount,
+    const IlcSpvWord* operands)
+{
+    IlcSpvBuffer* buffer = &module->buffer[ID_CODE];
+    IlcSpvId id = ilcSpvAllocId(module);
+    putInstr(buffer, SpvOpLoad, (mask != 0) + operandCount + 4);
     putWord(buffer, typeId);
     putWord(buffer, id);
     putWord(buffer, pointerId);
+    putWord(buffer, mask);
+    for (unsigned i = 0; i < operandCount; ++i) {
+        putWord(buffer, operands[i]);
+    }
     return id;
+}
+
+IlcSpvId ilcSpvPutLoadWithResult(
+    IlcSpvModule* module,
+    IlcSpvId typeId,
+    IlcSpvId resultId,
+    IlcSpvId pointerId)
+{
+    IlcSpvBuffer* buffer = &module->buffer[ID_CODE];
+
+    putInstr(buffer, SpvOpLoad, 4);
+    putWord(buffer, typeId);
+    putWord(buffer, resultId);
+    putWord(buffer, pointerId);
+    return resultId;
 }
 
 void ilcSpvPutStore(
@@ -629,17 +721,28 @@ IlcSpvId ilcSpvPutAccessChain(
     unsigned indexIdCount,
     const IlcSpvId* indexIds)
 {
+    IlcSpvId id = ilcSpvAllocId(module);
+    return ilcSpvPutAccessChainWithResult(module, resultTypeId, id, baseId, indexIdCount, indexIds);
+}
+
+IlcSpvId ilcSpvPutAccessChainWithResult(
+    IlcSpvModule* module,
+    IlcSpvId resultTypeId,
+    IlcSpvId resultId,
+    IlcSpvId baseId,
+    unsigned indexIdCount,
+    const IlcSpvId* indexIds)
+{
     IlcSpvBuffer* buffer = &module->buffer[ID_CODE];
 
-    IlcSpvId id = ilcSpvAllocId(module);
     putInstr(buffer, SpvOpAccessChain, 4 + indexIdCount);
     putWord(buffer, resultTypeId);
-    putWord(buffer, id);
+    putWord(buffer, resultId);
     putWord(buffer, baseId);
     for (unsigned i = 0; i < indexIdCount; i++) {
         putWord(buffer, indexIds[i]);
     }
-    return id;
+    return resultId;
 }
 
 void ilcSpvPutDecoration(
@@ -1234,6 +1337,37 @@ void ilcSpvPutDemoteToHelperInvocation(
     IlcSpvBuffer* buffer = &module->buffer[ID_CODE];
 
     putInstr(buffer, SpvOpDemoteToHelperInvocationEXT, 1);
+}
+
+IlcSpvId ilcSpvFindTypeIdByPointer(
+    IlcSpvModule* module,
+    IlcSpvId ptrTypeId)
+{
+    IlcSpvBuffer* buffer = &module->buffer[ID_TYPES];
+    for (int i = 0; i < buffer->wordCount;) {
+        SpvOp typeOp = buffer->words[i] & SpvOpCodeMask;
+        unsigned typeWordCount = buffer->words[i] >> SpvWordCountShift;
+
+        // Got a potential match
+        if (typeOp == SpvOpTypePointer && typeWordCount == 4 && buffer->words[i + 1] == ptrTypeId) {
+            return buffer->words[i + 3];
+        }
+
+        i += typeWordCount;
+    }
+    buffer = &module->buffer[ID_TYPES_WITH_CONSTANTS];
+    for (int i = 0; i < buffer->wordCount;) {
+        SpvOp typeOp = buffer->words[i] & SpvOpCodeMask;
+        unsigned typeWordCount = buffer->words[i] >> SpvWordCountShift;
+
+        // Got a potential match
+        if (typeOp == SpvOpTypePointer && typeWordCount == 4 && buffer->words[i + 1] == ptrTypeId) {
+            return buffer->words[i + 3];
+        }
+
+        i += typeWordCount;
+    }
+    return 0xFFFFFFFF;
 }
 
 void ilcSpvUnwrapBuffer(

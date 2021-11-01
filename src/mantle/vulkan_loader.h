@@ -157,6 +157,7 @@ typedef struct _VULKAN_DEVICE {
     VULKAN_FN(vkGetBufferMemoryRequirements);
     VULKAN_FN(vkGetBufferMemoryRequirements2);
     VULKAN_FN(vkGetDeviceMemoryCommitment);
+    VULKAN_FN(vkGetBufferDeviceAddress);
     VULKAN_FN(vkGetDeviceQueue);
     VULKAN_FN(vkGetEventStatus);
     VULKAN_FN(vkGetFenceStatus);
@@ -184,6 +185,7 @@ typedef struct _VULKAN_DEVICE {
     VULKAN_FN(vkUpdateDescriptorSets);
     VULKAN_FN(vkUpdateDescriptorSetWithTemplate);
     VULKAN_FN(vkWaitForFences);
+    VULKAN_FN(vkCmdPushDescriptorSetKHR);
 
 #ifdef VK_KHR_swapchain
     VULKAN_FN(vkCreateSwapchainKHR);

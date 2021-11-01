@@ -38,15 +38,7 @@ GR_RESULT GR_STDCALL grDestroyObject(
     }   break;
     case GR_OBJ_TYPE_DESCRIPTOR_SET: {
         GrDescriptorSet* grDescriptorSet = (GrDescriptorSet*)grObject;
-
-        grClearDescriptorSetSlots(grDescriptorSet, 0, grDescriptorSet->slotCount);
-        free(grDescriptorSet->slots);
-        if (grDescriptorSet->hostDescriptorPool != VK_NULL_HANDLE) {
-            VKD.vkDestroyDescriptorPool(grDevice->device, grDescriptorSet->hostDescriptorPool, NULL);
-        }
-        if (grDescriptorSet->descriptorSetLayout != VK_NULL_HANDLE) {
-            VKD.vkDestroyDescriptorSetLayout(grDevice->device, grDescriptorSet->descriptorSetLayout, NULL);
-        }
+        grDestroyDescriptorSet(grDescriptorSet);
     }   break;
     case GR_OBJ_TYPE_IMAGE: {
         GrImage* grImage = (GrImage*)grObject;
@@ -154,10 +146,43 @@ GR_RESULT GR_STDCALL grGetObjectInfo(
 
             *grMemReqs = getGrMemoryRequirements(memReqs);
         }   break;
+        case GR_OBJ_TYPE_DESCRIPTOR_SET:
+            GrDescriptorSet* grDescriptorSet = (GrDescriptorSet*)grBaseObject;
+            GrDevice* grDevice = GET_OBJ_DEVICE(grBaseObject);
+            if (grDevice->bigDescriptorSetSupported && grDescriptorSet->descriptorIndexBuffer != VK_NULL_HANDLE) {
+                VKD.vkGetBufferMemoryRequirements(grDevice->device, grDescriptorSet->descriptorIndexBuffer, &memReqs);
+                memReqs.alignment = memReqs.alignment < sizeof(uint64_t) ? sizeof(uint64_t) : memReqs.alignment;
+                memReqs.memoryTypeBits = memReqs.memoryTypeBits & grDevice->globalDescriptorSet.vDescriptorSetMemoryTypes;
+                *grMemReqs = getGrMemoryRequirements(memReqs);
+                // sort memory requirements
+                for (unsigned i = 0; i < grMemReqs->heapCount; ++i) {
+                    unsigned minIndex = i;
+                    for (unsigned j = i + 1; j < grMemReqs->heapCount; ++j) {
+                        if (grDevice->memoryProperties.memoryTypes[grMemReqs->heaps[j]].propertyFlags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) {
+                            minIndex = j;
+                        } else if (minIndex == i &&
+                                   (grDevice->memoryProperties.memoryTypes[grMemReqs->heaps[j]].propertyFlags & VK_MEMORY_PROPERTY_HOST_CACHED_BIT) == 0) {
+                            minIndex = j;
+                        }
+                    }
+                    if (minIndex != i) {
+                        unsigned swapVal = grMemReqs->heaps[i];
+                        grMemReqs->heaps[i] = grMemReqs->heaps[minIndex];
+                        grMemReqs->heaps[minIndex] = swapVal;
+                    }
+                }
+            } else {
+                *grMemReqs = (GR_MEMORY_REQUIREMENTS) {
+                    // No actual allocation will be done with a heap count of 0. See grAllocMemory.
+                    .size = quirkHas(QUIRK_NON_ZERO_MEM_REQ) ? 4096 : 0,
+                    .alignment = quirkHas(QUIRK_NON_ZERO_MEM_REQ) ? 4 : 0,
+                    .heapCount = 0,
+                };
+            }
+            break;
         case GR_OBJ_TYPE_BORDER_COLOR_PALETTE:
         case GR_OBJ_TYPE_COLOR_TARGET_VIEW:
         case GR_OBJ_TYPE_DEPTH_STENCIL_VIEW:
-        case GR_OBJ_TYPE_DESCRIPTOR_SET:
         case GR_OBJ_TYPE_EVENT:
         case GR_OBJ_TYPE_FENCE:
         case GR_OBJ_TYPE_IMAGE_VIEW:
@@ -285,10 +310,29 @@ GR_RESULT GR_STDCALL grBindObjectMemory(
                                                grGpuMemory->deviceMemory, offset);
             }
         }   break;
+        case GR_OBJ_TYPE_DESCRIPTOR_SET:
+            GrDescriptorSet* grDescriptorSet = (GrDescriptorSet*)grObject;
+            GrDevice* grDevice = GET_OBJ_DEVICE(grObject);
+            if (grDevice->bigDescriptorSetSupported && grDescriptorSet->descriptorIndexBuffer != VK_NULL_HANDLE) {
+                if ((grDevice->memoryProperties.memoryTypes[grGpuMemory->selectedMemoryTypeIndex].propertyFlags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) == 0) {
+                    LOGT("using non-device_local memory for descriptor sets, expect perf issues\n");
+                }
+                vkRes = VKD.vkBindBufferMemory(grDevice->device, grDescriptorSet->descriptorIndexBuffer,
+                                               grGpuMemory->deviceMemory, offset);
+                if (vkRes == VK_SUCCESS) {
+                    VkBufferDeviceAddressInfo bufferDeviceAddressInfo = (VkBufferDeviceAddressInfo) {
+                        .sType = VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO,
+                        .pNext = NULL,
+                        .buffer = grDescriptorSet->descriptorIndexBuffer,
+                    };
+                    grDescriptorSet->descriptorSetAddress = VKD.vkGetBufferDeviceAddress(grDevice->device, &bufferDeviceAddressInfo);
+                    grDescriptorSet->descriptorMemoryPtr = (uint64_t*)(grGpuMemory->contextMappedPtr + offset);
+                }
+            }
+            break;
         case GR_OBJ_TYPE_BORDER_COLOR_PALETTE:
         case GR_OBJ_TYPE_COLOR_TARGET_VIEW:
         case GR_OBJ_TYPE_DEPTH_STENCIL_VIEW:
-        case GR_OBJ_TYPE_DESCRIPTOR_SET:
         case GR_OBJ_TYPE_EVENT:
         case GR_OBJ_TYPE_FENCE:
         case GR_OBJ_TYPE_IMAGE_VIEW:

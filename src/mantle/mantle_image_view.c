@@ -111,6 +111,7 @@ GR_RESULT GR_STDCALL grCreateImageView(
         .grObj = { GR_OBJ_TYPE_IMAGE_VIEW, grDevice },
         .imageView = vkImageView,
         .format = grImage->format,
+        .isStorageImage = isStorageImage,
     };
 
     *pView = (GR_IMAGE_VIEW)grImageView;

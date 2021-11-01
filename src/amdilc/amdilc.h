@@ -5,6 +5,7 @@
 #include <stdint.h>
 #define VK_NO_PROTOTYPES
 #include "vulkan/vulkan.h"
+#include "mantle_shader_mapping.h"
 
 // TODO pack resource IDs
 #define ILC_ATOMIC_COUNTER_ID  (0)  // 0
@@ -52,6 +53,11 @@ IlcRecompiledShader ilcRecompileShader(
     unsigned size,
     const unsigned* inputPassthroughLocations,
     unsigned passthroughCount);
+
+IlcRecompiledShader ilcRecompileShaderForNestedSets(
+    const void* code,
+    unsigned size,
+    const GrPipelineShaderInfo* shaderInfo);
 
 IlcShader ilcCompileRectangleGeometryShader(
     unsigned inputCount,

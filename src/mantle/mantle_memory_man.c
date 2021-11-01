@@ -120,14 +120,22 @@ GR_RESULT GR_STDCALL grAllocMemory(
 
     // Try to allocate from the best heap
     vkRes = VK_ERROR_UNKNOWN;
+    unsigned selectedMemoryTypeIndex = 0;
     for (int i = 0; i < pAllocInfo->heapCount; i++) {
+        const VkMemoryAllocateFlagsInfo allocateFlagsInfo = {
+            .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO,
+            .pNext = NULL,
+            .flags = VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT | VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_CAPTURE_REPLAY_BIT,
+            .deviceMask = 0,
+        };
         const VkMemoryAllocateInfo allocateInfo = {
             .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
-            .pNext = NULL,
+            .pNext = grDevice->bigDescriptorSetSupported ? &allocateFlagsInfo : NULL,
             .allocationSize = pAllocInfo->size,
             .memoryTypeIndex = pAllocInfo->heaps[i],
         };
 
+        selectedMemoryTypeIndex = allocateInfo.memoryTypeIndex;
         vkRes = VKD.vkAllocateMemory(grDevice->device, &allocateInfo, NULL, &vkMemory);
         if (vkRes == VK_SUCCESS) {
             break;
@@ -176,16 +184,27 @@ GR_RESULT GR_STDCALL grAllocMemory(
         VKD.vkDestroyBuffer(grDevice->device, vkBuffer, NULL);
         return getGrResult(vkRes);
     }
-
+    void* contextMappedPtr = NULL;
+    if (grDevice->bigDescriptorSetSupported && (grDevice->globalDescriptorSet.vDescriptorSetMemoryTypes & (1 << selectedMemoryTypeIndex))) {
+        // automatically map memory for usage in descriptor sets
+        vkRes = VKD.vkMapMemory(grDevice->device, vkMemory, 0, VK_WHOLE_SIZE, 0, &contextMappedPtr);
+        if (vkRes != VK_SUCCESS) {
+            LOGE("vkMapMemory failed (%d)\n", vkRes);
+            VKD.vkDestroyBuffer(grDevice->device, vkBuffer, NULL);
+            return getGrResult(vkRes);
+        }
+    }
     GrGpuMemory* grGpuMemory = malloc(sizeof(GrGpuMemory));
     *grGpuMemory = (GrGpuMemory) {
         .grObj = { GR_OBJ_TYPE_GPU_MEMORY, grDevice },
         .deviceMemory = vkMemory,
         .deviceSize = pAllocInfo->size,
         .buffer = vkBuffer,
+        .contextMappedPtr = contextMappedPtr,
         .boundObjectCount = 0,
         .boundObjects = NULL,
         .boundObjectsMutex = { 0 },
+        .selectedMemoryTypeIndex = selectedMemoryTypeIndex,
     };
 
     InitializeCriticalSectionAndSpinCount(&grGpuMemory->boundObjectsMutex, 0);
@@ -234,12 +253,16 @@ GR_RESULT GR_STDCALL grMapMemory(
 
     GrDevice* grDevice = GET_OBJ_DEVICE(grGpuMemory);
 
-    VkResult vkRes = VKD.vkMapMemory(grDevice->device, grGpuMemory->deviceMemory,
-                                     0, VK_WHOLE_SIZE, 0, ppData);
-    if (vkRes != VK_SUCCESS) {
-        LOGE("vkMapMemory failed (%d)\n", vkRes);
+    VkResult vkRes = VK_SUCCESS;
+    if (grGpuMemory->contextMappedPtr == NULL) {
+        vkRes = VKD.vkMapMemory(grDevice->device, grGpuMemory->deviceMemory,
+                                0, VK_WHOLE_SIZE, 0, ppData);
+        if (vkRes != VK_SUCCESS) {
+            LOGE("vkMapMemory failed (%d)\n", vkRes);
+        }
+    } else {
+        *ppData = grGpuMemory->contextMappedPtr;
     }
-
     return getGrResult(vkRes);
 }
 
@@ -257,7 +280,8 @@ GR_RESULT GR_STDCALL grUnmapMemory(
 
     GrDevice* grDevice = GET_OBJ_DEVICE(grGpuMemory);
 
-    VKD.vkUnmapMemory(grDevice->device, grGpuMemory->deviceMemory);
-
+    if (grGpuMemory->contextMappedPtr == NULL) {
+        VKD.vkUnmapMemory(grDevice->device, grGpuMemory->deviceMemory);
+    }
     return GR_SUCCESS;
 }

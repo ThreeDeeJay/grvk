@@ -174,3 +174,11 @@ IlcRecompiledShader ilcRecompileShader(
 {
     return ilcRecompileKernel(code, size / sizeof(uint32_t), inputPassthroughLocations, passthroughCount);
 }
+
+IlcRecompiledShader ilcRecompileShaderForNestedSets(
+    const void* code,
+    unsigned size,
+    const GrPipelineShaderInfo* shaderInfo)
+{
+    return ilcRecompileKernelNestedSets(code, size / sizeof(uint32_t), shaderInfo);
+}

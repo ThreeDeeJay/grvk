@@ -3,6 +3,7 @@ amdilc_src = [
   'amdilc_compiler.c',
   'amdilc_passthrough_compiler.c',
   'amdilc_rect_polygon_compiler.c',
+  'amdilc_nested_descriptor_set_recompiler.c',
   'amdilc_decoder.c',
   'amdilc_dump.c',
   'amdilc_spirv.c',

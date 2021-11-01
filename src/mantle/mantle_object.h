@@ -7,6 +7,8 @@
 #include "vulkan_loader.h"
 #include "mantle/mantle.h"
 #include "amdilc.h"
+#include "mantle_shader_mapping.h"
+#include "lfq.h"
 
 #define MAX_STAGE_COUNT     5 // VS, HS, DS, GS, PS
 #define MSAA_LEVEL_COUNT    5 // 1, 2, 4, 8, 16x
@@ -18,7 +20,6 @@
 #define MUTABLE_DESCRIPTOR_BUFFER_VIEW_BINDING_ID 1
 // until mutable samplers will be implemented by RADV, this will remain
 #define MUTABLE_DESCRIPTOR_SAMPLER_BINDING_ID 2
-
 
 #define GET_OBJ_TYPE(obj) \
     (((GrBaseObject*)(obj))->grObjType)
@@ -76,6 +77,8 @@ typedef struct _GrViewportStateObject GrViewportStateObject;
 typedef struct _DescriptorSetSlot
 {
     DescriptorSetSlotType type;
+    // slot index in big descriptor set
+    unsigned slotIndex;
     union {
         struct {
             VkDescriptorImageInfo imageInfo;
@@ -159,6 +162,7 @@ typedef struct _GrCmdBuffer {
     VkCommandBuffer commandBuffer;
     GR_QUEUE_TYPE grQueueType;
     VkBuffer atomicCounterBuffer;
+    VkDescriptorSet atomicDescriptorSet;
     bool isBuilding;
     // Graphics and compute bind points
     BindPoint bindPoints[2];
@@ -228,6 +232,9 @@ typedef struct _GrDescriptorSet {
     VkDescriptorSet hostDescriptorSet;
     //TODO: use VK_DESCRIPTOR_BINDING_VARIABLE_DESCRIPTOR_COUNT_BIT_EXT and move this layout to the device
     VkDescriptorSetLayout descriptorSetLayout;
+    VkBuffer descriptorIndexBuffer;
+    uint64_t* descriptorMemoryPtr;
+    VkDeviceAddress descriptorSetAddress;
 } GrDescriptorSet;
 
 typedef struct _GrRenderPassState {
@@ -256,6 +263,28 @@ typedef struct _GrRenderPassPool {
     SRWLOCK clearRenderPassLock;
 } GrRenderPassPool;
 
+typedef struct _GrGlobalDescriptorSet {
+    VkDescriptorSetLayout descriptorTableLayout;
+    VkDescriptorSetLayout atomicBufferLayout;
+    VkDescriptorSetLayout graphicsDynamicMemoryLayout;
+    VkDescriptorSetLayout computeDynamicMemoryLayout;
+    VkDescriptorPool descriptorPool;
+    VkDescriptorSet descriptorTable;
+    VkDescriptorSet universalQueueAtomicCounterSet;
+    VkDescriptorSet computeQueueAtomicCounterSet;
+    queue_t samplerSlots;
+    queue_t imageSlots;
+    queue_t bufferSlots;
+    unsigned descriptorCount;
+    unsigned vDescriptorSetMemoryTypes;
+    CRITICAL_SECTION globalMutex;
+} GrGlobalDescriptorSet;
+
+typedef struct _GrGlobalPipelineLayouts {
+    VkPipelineLayout graphicsPipelineLayout;
+    VkPipelineLayout computePipelineLayout;
+} GrGlobalPipelineLayouts;
+
 typedef struct _GrDevice {
     GrBaseObject grBaseObj;
     VULKAN_DEVICE vkd;
@@ -272,7 +301,11 @@ typedef struct _GrDevice {
     VkBuffer computeAtomicCounterBuffer;
     GrBorderColorPalette* grBorderColorPalette;
     GrRenderPassPool renderPassPool;
+    GrGlobalDescriptorSet globalDescriptorSet;
+    GrGlobalPipelineLayouts globalPipelineLayouts;
     bool mutableDescriptorsSupported;
+    bool bigDescriptorSetSupported;
+    bool pushDescriptorSetSupported;
 } GrDevice;
 
 typedef struct _GrEvent {
@@ -291,9 +324,11 @@ typedef struct _GrGpuMemory {
     VkDeviceMemory deviceMemory;
     VkDeviceSize deviceSize;
     VkBuffer buffer;
+    void* contextMappedPtr;
     unsigned boundObjectCount;
     GrObject** boundObjects;
     CRITICAL_SECTION boundObjectsMutex;
+    unsigned selectedMemoryTypeIndex;
 } GrGpuMemory;
 
 typedef struct _GrImage {
@@ -314,6 +349,7 @@ typedef struct _GrImageView {
     GrObject grObj;
     VkImageView imageView;
     VkFormat format;
+    bool isStorageImage;
 } GrImageView;
 
 typedef struct _GrMsaaStateObject {
@@ -328,46 +364,6 @@ typedef struct _GrPhysicalGpu {
     VkPhysicalDeviceProperties physicalDeviceProps;
 } GrPhysicalGpu;
 
-typedef struct _GrDescriptorSetMapping GrDescriptorSetMapping;
-
-typedef struct  _GrPipelineDescriptorSlotInfo {
-    unsigned descriptorSlotIndex;
-    GR_ENUM slotObjectType;
-    VkDescriptorType descriptorType;
-    union
-    {
-        struct {
-            GR_UINT bindingIndex;
-            GR_INT strideIndex;
-        };
-        const GrDescriptorSetMapping* pNextLevelSet;
-    };
-} GrPipelineDescriptorSlotInfo;
-
-typedef struct _GrDescriptorSetMapping {
-    unsigned descriptorSlotCount;
-    const GrPipelineDescriptorSlotInfo* pDescriptorInfo;
-} GrDescriptorSetMapping;
-
-typedef struct {
-    GR_ENUM slotObjectType;
-    VkDescriptorType descriptorType;
-    unsigned bindingIndex;
-    GR_INT strideIndex;
-} GrDynamicMemoryViewSlot;
-
-typedef struct _GrPipelineShaderInfo {
-    bool hasShaderAttached;
-    unsigned descriptorBindingCount[GR_MAX_DESCRIPTOR_SETS];
-    GrDescriptorSetMapping descriptorSetMapping[GR_MAX_DESCRIPTOR_SETS];
-    unsigned linkConstBufferCount;
-    const GR_LINK_CONST_BUFFER* pLinkConstBufferInfo;
-    GrDynamicMemoryViewSlot dynamicMemoryViewMapping;
-    struct {
-        bool atomicCounterBufferUsed;
-        unsigned bindingIndex;
-    } atomicCounterInfo;
-} GrPipelineShaderInfo;
 
 typedef struct _GrPipeline {
     GrObject grObj;
@@ -382,6 +378,7 @@ typedef struct _GrPipeline {
     unsigned dynamicOffsetCount;
     VkShaderModule tessellationModule;
     VkShaderModule patchedGeometryModule;
+    VkShaderModule nestedPatchedModules[MAX_STAGE_COUNT];
 } GrPipeline;
 
 typedef struct _GrQueueSemaphore {
@@ -487,4 +484,18 @@ VkPipeline grPipelineFindOrCreateVkPipeline(
     const VkFormat* attachmentFormats,
     unsigned attachmentCount);
 
+VkResult grInitializeGlobalDescriptorSet(
+    GrDevice* grDevice);
+
+void grResetGlobalDescriptorSet(
+    GrDevice* grDevice);
+
+VkResult grInitializePipelineLayouts(
+    GrDevice* grDevice);
+
+void grResetPipelineLayouts(
+    GrDevice* grDevice);
+
+void grDestroyDescriptorSet(
+    GrDescriptorSet* grDescriptorSet);
 #endif // GR_OBJECT_H_

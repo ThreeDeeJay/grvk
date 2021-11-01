@@ -190,10 +190,11 @@ static VkPipelineLayout getVkPipelineLayout(
 {
     VkPipelineLayout layout = VK_NULL_HANDLE;
 
-    VkPushConstantRange pushConstantRange = {
-        .stageFlags = VK_SHADER_STAGE_VERTEX_BIT,
+    VkPushConstantRange pushConstantRanges = {
+        .stageFlags = (stageCount == 1 && stages[0].flags == VK_SHADER_STAGE_COMPUTE_BIT) ?
+        VK_SHADER_STAGE_COMPUTE_BIT : VK_SHADER_STAGE_ALL_GRAPHICS,
         .offset = 0,
-        .size = ILC_MAX_STRIDE_CONSTANTS * sizeof(uint32_t),
+        .size = sizeof(uint64_t) * 2 + ILC_MAX_STRIDE_CONSTANTS * sizeof(uint32_t),
     };
 
     const VkPipelineLayoutCreateInfo createInfo = {
@@ -203,7 +204,7 @@ static VkPipelineLayout getVkPipelineLayout(
         .setLayoutCount = stageCount,
         .pSetLayouts = descriptorSetLayouts,
         .pushConstantRangeCount = 1,
-        .pPushConstantRanges = &pushConstantRange,
+        .pPushConstantRanges = &pushConstantRanges,
     };
 
     VkResult res = VKD.vkCreatePipelineLayout(grDevice->device, &createInfo, NULL, &layout);
@@ -214,14 +215,15 @@ static VkPipelineLayout getVkPipelineLayout(
     return layout;
 }
 
-static VkPipeline getVkPipeline(
+static VkResult getVkPipeline(
     VkRenderPass renderPass,
     const GrPipeline* grPipeline,
     const GrColorBlendStateObject* grColorBlendState,
     const GrMsaaStateObject* grMsaaState,
     const GrRasterStateObject* grRasterState,
     const VkFormat* vkAttachmentFormats,
-    unsigned totalAttachmentCount)
+    unsigned totalAttachmentCount,
+    VkPipeline* pPipeline)
 {
     const GrDevice* grDevice = GET_OBJ_DEVICE(grPipeline);
     const PipelineCreateInfo* createInfo = grPipeline->createInfo;
@@ -381,7 +383,7 @@ static VkPipeline getVkPipeline(
         .pDynamicStates = dynamicStates,
     };
 
-    const VkGraphicsPipelineCreateInfo pipelineCreateInfo = {
+    VkGraphicsPipelineCreateInfo pipelineCreateInfo = {
         .sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO,
         .pNext = NULL,
         .flags = createInfo->createFlags,
@@ -396,7 +398,7 @@ static VkPipeline getVkPipeline(
         .pDepthStencilState = &depthStencilStateCreateInfo,
         .pColorBlendState = &colorBlendStateCreateInfo,
         .pDynamicState = &dynamicStateCreateInfo,
-        .layout = grPipeline->pipelineLayout,
+        .layout = grDevice->bigDescriptorSetSupported ? grDevice->globalPipelineLayouts.graphicsPipelineLayout : grPipeline->pipelineLayout,
         .renderPass = renderPass,
         .subpass = 0,
         .basePipelineHandle = VK_NULL_HANDLE,
@@ -408,9 +410,19 @@ static VkPipeline getVkPipeline(
                                           NULL, &vkPipeline);
     if (vkRes != VK_SUCCESS) {
         LOGE("vkCreateGraphicsPipelines failed (%d)\n", vkRes);
+        goto bail;
     }
-    LOGT("vkPipeline created successfuly\n");
-    return vkPipeline;
+
+bail:
+    if (vkRes != VK_SUCCESS) {
+        if (vkPipeline != VK_NULL_HANDLE) {
+            VKD.vkDestroyPipeline(grDevice->device, vkPipeline, NULL);
+        }
+    } else {
+        LOGT("vkPipeline created successfuly\n");
+        *pPipeline = vkPipeline;
+    }
+    return vkRes;
 }
 
 // Exported Functions
@@ -425,6 +437,7 @@ VkPipeline grPipelineFindOrCreateVkPipeline(
     unsigned attachmentCount)
 {
     LOGT("%p\n", grPipeline);
+    const GrDevice* grDevice = GET_OBJ_DEVICE(grPipeline);
     VkPipeline vkPipeline = VK_NULL_HANDLE;
 
     AcquireSRWLockShared(&grPipeline->pipelineSlotsLock);
@@ -446,7 +459,12 @@ VkPipeline grPipelineFindOrCreateVkPipeline(
 
     if (vkPipeline == VK_NULL_HANDLE) {
         LOGT("creating pipeline: %p\n", grPipeline);
-        vkPipeline = getVkPipeline(renderPass, grPipeline, grColorBlendState, grMsaaState, grRasterState, attachmentFormats, attachmentCount);
+        VkResult vkRes = getVkPipeline(renderPass, grPipeline, grColorBlendState, grMsaaState, grRasterState, attachmentFormats, attachmentCount,
+                                   &vkPipeline);
+        if (vkRes != VK_SUCCESS) {
+            LOGE("failed to create pipeline for this context\n");
+            assert(false);
+        }
 
         AcquireSRWLockExclusive(&grPipeline->pipelineSlotsLock);
         // search for the pipeline slot again
@@ -481,7 +499,6 @@ VkPipeline grPipelineFindOrCreateVkPipeline(
         ReleaseSRWLockExclusive(&grPipeline->pipelineSlotsLock);
         if (conflictedVkPipeline != VK_NULL_HANDLE) {
             LOGT("found existing pipeline after creating new one %p\n", conflictedVkPipeline);
-            GrDevice* grDevice = GET_OBJ_DEVICE(grPipeline);
             // destroy newly created pipeline outside of mutex scope
             VKD.vkDestroyPipeline(grDevice->device, vkPipeline, NULL);
             vkPipeline = conflictedVkPipeline;
@@ -574,92 +591,20 @@ GR_RESULT GR_STDCALL grCreateGraphicsPipeline(
         { &pCreateInfo->ps, VK_SHADER_STAGE_FRAGMENT_BIT },
     };
 
-    unsigned stageCount = 0;
-    VkPipelineShaderStageCreateInfo shaderStageCreateInfo[COUNT_OF(stages)];
     VkShaderModule tessellationControlShader = VK_NULL_HANDLE;
     VkShaderModule recompiledGeometryShader = VK_NULL_HANDLE;
+    VkShaderModule nestedPatchedModules[COUNT_OF(stages)] = {};
 
-    for (int i = 0; i < COUNT_OF(stages); i++) {
-        Stage* stage = &stages[i];
+    IlcRecompiledShader tessRecompiledShader = {};
+    const bool bigDescriptorSetSupported = grDevice->bigDescriptorSetSupported;
 
-        if (stage->shader->shader == GR_NULL_HANDLE) {
-            continue;
-        }
-
-        if (stage->shader->linkConstBufferCount > 0) {
-            // TODO implement
-            LOGW("link-time constant buffers are not implemented\n");
-        }
-
-        GrShader* grShader = (GrShader*)stage->shader->shader;
-        VkShaderModule shaderModule = grShader->shaderModule;
-        LOGT("linking shader %s\n", grShader->name == NULL ? "no_name" : grShader->name);
-
-        if (stage->flags == VK_SHADER_STAGE_TESSELLATION_CONTROL_BIT && stages[0].shader->shader != GR_NULL_HANDLE) {
-            GrShader* grVertexShader = (GrShader*)stages[0].shader->shader;
-            IlcRecompiledShader recompiledShader = ilcRecompileShader(grShader->code, grShader->codeSize,
-                                                                      grVertexShader->outputLocations, grVertexShader->outputCount);
-            const VkShaderModuleCreateInfo tessShaderCreateInfo = {
-                .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
-                .pNext = NULL,
-                .flags = 0,
-                .codeSize = recompiledShader.codeSize,
-                .pCode = recompiledShader.code,
-            };
-            VkResult vkRes = VKD.vkCreateShaderModule(grDevice->device, &tessShaderCreateInfo, NULL, &tessellationControlShader);
-            free(recompiledShader.code);
-            if (vkRes != VK_SUCCESS) {
-                res = getGrResult(vkRes);
-                goto bail;
-            }
-            shaderModule = tessellationControlShader;
-        }
-        shaderStageCreateInfo[stageCount] = (VkPipelineShaderStageCreateInfo) {
-            .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
-            .pNext = NULL,
-            .flags = 0,
-            .stage = stage->flags,
-            .module = shaderModule,
-            .pName = "main",
-            .pSpecializationInfo = NULL,
-        };
-
-        stageCount++;
+    PipelineCreateInfo* pipelineCreateInfo = malloc(sizeof(PipelineCreateInfo));
+    GrPipeline* grPipeline = malloc(sizeof(GrPipeline));
+    if (grPipeline == NULL || pipelineCreateInfo == NULL) {
+        res = GR_ERROR_OUT_OF_MEMORY;
+        goto bail;
     }
 
-    if (pCreateInfo->iaState.topology == GR_TOPOLOGY_RECT_LIST) {
-        if (stages[3].shader->shader == GR_NULL_HANDLE) {
-            GrShader* grPixelShader = (GrShader*)stages[4].shader->shader;
-            IlcShader geomShader = ilcCompileRectangleGeometryShader(
-                grPixelShader == NULL ? 0 : grPixelShader->inputCount,
-                grPixelShader == NULL ? NULL : grPixelShader->inputs);
-            const VkShaderModuleCreateInfo geomShaderCreateInfo = {
-                .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
-                .pNext = NULL,
-                .flags = 0,
-                .codeSize = geomShader.codeSize,
-                .pCode = geomShader.code,
-            };
-            VkResult vkRes = VKD.vkCreateShaderModule(grDevice->device, &geomShaderCreateInfo, NULL, &recompiledGeometryShader);
-            free(geomShader.code);
-            if (vkRes != VK_SUCCESS) {
-                res = getGrResult(vkRes);
-                goto bail;
-            }
-            shaderStageCreateInfo[stageCount] = (VkPipelineShaderStageCreateInfo) {
-                .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
-                .pNext = NULL,
-                .flags = 0,
-                .stage = VK_SHADER_STAGE_GEOMETRY_BIT,
-                .module = recompiledGeometryShader,
-                .pName = "main",
-                .pSpecializationInfo = NULL,
-            };
-            stageCount++;
-        } else {
-            LOGW("unhandled geometry shader stage with RECT_LIST topology\n");
-        }
-    }
     // TODO implement
     if (pCreateInfo->cbState.dualSourceBlendEnable) {
         LOGW("dual source blend is not implemented\n");
@@ -683,11 +628,10 @@ GR_RESULT GR_STDCALL grCreateGraphicsPipeline(
         attachmentCount++;
     }
 
-    PipelineCreateInfo* pipelineCreateInfo = malloc(sizeof(PipelineCreateInfo));
     *pipelineCreateInfo = (PipelineCreateInfo) {
         .createFlags = (pCreateInfo->flags & GR_PIPELINE_CREATE_DISABLE_OPTIMIZATION) != 0 ?
                        VK_PIPELINE_CREATE_DISABLE_OPTIMIZATION_BIT : 0,
-        .stageCount = stageCount,
+        .stageCount = 0,
         .stageCreateInfos = { { 0 } }, // Initialized below
         .topology = getVkPrimitiveTopology(pCreateInfo->iaState.topology),
         .patchControlPoints = pCreateInfo->tessState.patchControlPoints,
@@ -699,41 +643,40 @@ GR_RESULT GR_STDCALL grCreateGraphicsPipeline(
         .colorWriteMasks = { 0 }, // Initialized below
     };
 
-    memcpy(pipelineCreateInfo->stageCreateInfos, shaderStageCreateInfo,
-           stageCount * sizeof(VkPipelineShaderStageCreateInfo));
     memcpy(pipelineCreateInfo->colorWriteMasks, colorWriteMasks,
            GR_MAX_COLOR_TARGETS * sizeof(VkColorComponentFlags));
 
-    // Create one descriptor set layout per stage
-    for (unsigned i = 0; i < COUNT_OF(stages); i++) {
-        descriptorSetLayouts[i] = getVkDescriptorSetLayout(&dynamicOffsetCount,
-                                                           grDevice, &stages[i]);
-        if (descriptorSetLayouts[i] == VK_NULL_HANDLE) {
+    if (!bigDescriptorSetSupported) {
+        // Create one descriptor set layout per stage
+        for (unsigned i = 0; i < COUNT_OF(stages); i++) {
+            descriptorSetLayouts[i] = getVkDescriptorSetLayout(&dynamicOffsetCount,
+                                                               grDevice, &stages[i]);
+            if (descriptorSetLayouts[i] == VK_NULL_HANDLE) {
+                res = GR_ERROR_OUT_OF_MEMORY;
+                goto bail;
+            }
+        }
+
+        pipelineLayout = getVkPipelineLayout(grDevice, COUNT_OF(stages), stages, descriptorSetLayouts);
+        if (pipelineLayout == VK_NULL_HANDLE) {
             res = GR_ERROR_OUT_OF_MEMORY;
             goto bail;
         }
     }
 
-    pipelineLayout = getVkPipelineLayout(grDevice, COUNT_OF(stages), stages, descriptorSetLayouts);
-    if (pipelineLayout == VK_NULL_HANDLE) {
-        res = GR_ERROR_OUT_OF_MEMORY;
-        goto bail;
-    }
-
-    GrPipeline* grPipeline = malloc(sizeof(GrPipeline));
     *grPipeline = (GrPipeline) {
         .grObj = { GR_OBJ_TYPE_PIPELINE, grDevice },
         .createInfo = pipelineCreateInfo,
         .pipelineSlotCount = 0,
         .pipelineSlots = NULL,
-        .pipelineSlotsLock = SRWLOCK_INIT, // Initialized below
+        .pipelineSlotsLock = SRWLOCK_INIT,
         .pipelineLayout = pipelineLayout,
         .stageCount = COUNT_OF(stages),
         .descriptorSetLayouts = { 0 }, // Initialized below
         .shaderInfos = { { 0 } }, // Initialized below
         .dynamicOffsetCount = dynamicOffsetCount,
-        .tessellationModule = tessellationControlShader,
-        .patchedGeometryModule = recompiledGeometryShader,
+        .tessellationModule = VK_NULL_HANDLE,// placed in the end
+        .patchedGeometryModule = VK_NULL_HANDLE,// placed in the end
     };
 
     for (unsigned i = 0; i < COUNT_OF(stages); i++) {
@@ -741,20 +684,142 @@ GR_RESULT GR_STDCALL grCreateGraphicsPipeline(
         copyPipelineShader(&grPipeline->shaderInfos[i], stages[i].shader);
     }
 
-    *pPipeline = (GR_PIPELINE)grPipeline;
-    return GR_SUCCESS;
+    for (int i = 0; i < COUNT_OF(stages); i++) {
+        Stage* stage = &stages[i];
 
+        if (stage->shader->shader == GR_NULL_HANDLE &&
+            // exclude geometry shaders when rect_list is used
+            !(stage->flags == VK_SHADER_STAGE_GEOMETRY_BIT && pCreateInfo->iaState.topology == GR_TOPOLOGY_RECT_LIST)) {
+            continue;
+        }
+
+        if (stage->shader->linkConstBufferCount > 0) {
+            // TODO implement
+            LOGW("link-time constant buffers are not implemented\n");
+        }
+
+        GrShader* grShader = (GrShader*)stage->shader->shader;
+        VkShaderModule shaderModule = VK_NULL_HANDLE;
+        LOGT("linking shader %s\n", (grShader == NULL || grShader->name == NULL) ? "no_name" : grShader->name);
+
+        if (stage->flags == VK_SHADER_STAGE_TESSELLATION_CONTROL_BIT && stages[0].shader->shader != GR_NULL_HANDLE) {
+            GrShader* grVertexShader = (GrShader*)stages[0].shader->shader;
+            tessRecompiledShader = ilcRecompileShader(grShader->code, grShader->codeSize,
+                                                                      grVertexShader->outputLocations, grVertexShader->outputCount);
+            if (!bigDescriptorSetSupported) {
+                // create shader module only when basic descriptor sets are being used
+                const VkShaderModuleCreateInfo tessShaderCreateInfo = {
+                    .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
+                    .pNext = NULL,
+                    .flags = 0,
+                    .codeSize = tessRecompiledShader.codeSize,
+                    .pCode = tessRecompiledShader.code,
+                };
+                VkResult vkRes = VKD.vkCreateShaderModule(grDevice->device, &tessShaderCreateInfo, NULL, &tessellationControlShader);
+                if (vkRes != VK_SUCCESS) {
+                    res = getGrResult(vkRes);
+                    goto bail;
+                }
+                shaderModule = tessellationControlShader;
+            }
+        } else if (stage->flags == VK_SHADER_STAGE_GEOMETRY_BIT && pCreateInfo->iaState.topology == GR_TOPOLOGY_RECT_LIST) {
+            if (stages[3].shader->shader != GR_NULL_HANDLE) {
+                LOGW("unhandled geometry shader stage with RECT_LIST topology\n");
+            }
+            GrShader* grPixelShader = (GrShader*)stages[4].shader->shader;
+            IlcShader geomShader = ilcCompileRectangleGeometryShader(
+                grPixelShader == NULL ? 0 : grPixelShader->inputCount,
+                grPixelShader == NULL ? NULL : grPixelShader->inputs);
+            const VkShaderModuleCreateInfo geomShaderCreateInfo = {
+                .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
+                .pNext = NULL,
+                .flags = 0,
+                .codeSize = geomShader.codeSize,
+                .pCode = geomShader.code,
+            };
+            VkResult vkRes = VKD.vkCreateShaderModule(grDevice->device, &geomShaderCreateInfo, NULL, &recompiledGeometryShader);
+            free(geomShader.code);
+            if (vkRes != VK_SUCCESS) {
+                res = getGrResult(vkRes);
+                goto bail;
+            }
+            shaderModule = recompiledGeometryShader;
+        } else {
+            shaderModule = grShader->shaderModule;
+        }
+        // ignore RECT geometry shaders... for now
+        if (bigDescriptorSetSupported &&
+            (stage->flags != VK_SHADER_STAGE_GEOMETRY_BIT || shaderModule != recompiledGeometryShader)) {
+            IlcRecompiledShader nestedRecompiledShader;
+            if (stage->flags == VK_SHADER_STAGE_TESSELLATION_CONTROL_BIT) {
+                // use patched shader instead of one provided
+                nestedRecompiledShader = ilcRecompileShaderForNestedSets(tessRecompiledShader.code, tessRecompiledShader.codeSize,
+                                                                         &grPipeline->shaderInfos[i]);
+            } else {
+                GrShader* grShader = (GrShader*)stage->shader->shader;
+                nestedRecompiledShader = ilcRecompileShaderForNestedSets(grShader->code, grShader->codeSize,
+                                                                         &grPipeline->shaderInfos[i]);
+            }
+            const VkShaderModuleCreateInfo patchedShaderCreateInfo = {
+                .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
+                .pNext = NULL,
+                .flags = 0,
+                .codeSize = nestedRecompiledShader.codeSize,
+                .pCode = nestedRecompiledShader.code,
+            };
+            VkResult vkRes = VKD.vkCreateShaderModule(grDevice->device, &patchedShaderCreateInfo, NULL, &nestedPatchedModules[i]);
+            free(nestedRecompiledShader.code);
+            if (vkRes != VK_SUCCESS) {
+                res = getGrResult(vkRes);
+                goto bail;
+            }
+            shaderModule = nestedPatchedModules[i];
+        }
+
+        pipelineCreateInfo->stageCreateInfos[pipelineCreateInfo->stageCount] = (VkPipelineShaderStageCreateInfo) {
+            .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+            .pNext = NULL,
+            .flags = 0,
+            .stage = stage->flags,
+            .module = shaderModule,
+            .pName = "main",
+            .pSpecializationInfo = NULL,
+        };
+
+        pipelineCreateInfo->stageCount++;
+    }
+
+    if (bigDescriptorSetSupported) {
+        memcpy(grPipeline->nestedPatchedModules, nestedPatchedModules, sizeof(nestedPatchedModules));
+    }
+    grPipeline->patchedGeometryModule = recompiledGeometryShader;
+    grPipeline->tessellationModule = tessellationControlShader;
+    *pPipeline = (GR_PIPELINE)grPipeline;
 bail:
-    if (tessellationControlShader != VK_NULL_HANDLE) {
-        VKD.vkDestroyShaderModule(grDevice->device, tessellationControlShader, NULL);
+    free(tessRecompiledShader.code);
+    if (res != GR_SUCCESS) {
+        if (tessellationControlShader != VK_NULL_HANDLE) {
+            VKD.vkDestroyShaderModule(grDevice->device, tessellationControlShader, NULL);
+        }
+        if (recompiledGeometryShader != VK_NULL_HANDLE) {
+            VKD.vkDestroyShaderModule(grDevice->device, recompiledGeometryShader, NULL);
+        }
+        for (unsigned i = 0; i < COUNT_OF(nestedPatchedModules); i++) {
+            if (nestedPatchedModules[i] != VK_NULL_HANDLE) {
+                VKD.vkDestroyShaderModule(grDevice->device, nestedPatchedModules[i], NULL);
+            }
+        }
+        for (unsigned i = 0; i < COUNT_OF(descriptorSetLayouts); i++) {
+            if (descriptorSetLayouts[i] != VK_NULL_HANDLE) {
+                VKD.vkDestroyDescriptorSetLayout(grDevice->device, descriptorSetLayouts[i], NULL);
+            }
+        }
+        if (pipelineLayout != VK_NULL_HANDLE) {
+            VKD.vkDestroyPipelineLayout(grDevice->device, pipelineLayout, NULL);
+        }
+        free(grPipeline);
+        free(pipelineCreateInfo);
     }
-    if (recompiledGeometryShader != VK_NULL_HANDLE) {
-        VKD.vkDestroyShaderModule(grDevice->device, recompiledGeometryShader, NULL);
-    }
-    for (unsigned i = 0; i < COUNT_OF(descriptorSetLayouts); i++) {
-        VKD.vkDestroyDescriptorSetLayout(grDevice->device, descriptorSetLayouts[i], NULL);
-    }
-    VKD.vkDestroyPipelineLayout(grDevice->device, pipelineLayout, NULL);
     return res;
 }
 
@@ -770,8 +835,10 @@ GR_RESULT GR_STDCALL grCreateComputePipeline(
     VkDescriptorSetLayout descriptorSetLayout = VK_NULL_HANDLE;
     VkPipelineLayout pipelineLayout = VK_NULL_HANDLE;
     VkPipeline vkPipeline = VK_NULL_HANDLE;
+    VkShaderModule nestedPatchedModule = VK_NULL_HANDLE;
     unsigned dynamicOffsetCount = 0;
-
+    PipelineSlot* pipelineSlot = NULL;
+    GrPipeline* grPipeline = NULL;
     // TODO validate parameters
 
     Stage stage = { &pCreateInfo->cs, VK_SHADER_STAGE_COMPUTE_BIT };
@@ -793,44 +860,51 @@ GR_RESULT GR_STDCALL grCreateComputePipeline(
         .pSpecializationInfo = NULL,
     };
 
-    descriptorSetLayout = getVkDescriptorSetLayout(&dynamicOffsetCount, grDevice, &stage);
-    if (descriptorSetLayout == VK_NULL_HANDLE) {
+    if (!grDevice->bigDescriptorSetSupported) {
+        descriptorSetLayout = getVkDescriptorSetLayout(&dynamicOffsetCount, grDevice, &stage);
+        if (descriptorSetLayout == VK_NULL_HANDLE) {
+            res = GR_ERROR_OUT_OF_MEMORY;
+            goto bail;
+        }
+
+        pipelineLayout = getVkPipelineLayout(grDevice, 1, &stage, &descriptorSetLayout);
+        if (pipelineLayout == VK_NULL_HANDLE) {
+            res = GR_ERROR_OUT_OF_MEMORY;
+            goto bail;
+        }
+
+        const VkComputePipelineCreateInfo pipelineCreateInfo = {
+            .sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
+            .pNext = NULL,
+            .flags = (pCreateInfo->flags & GR_PIPELINE_CREATE_DISABLE_OPTIMIZATION) != 0 ?
+            VK_PIPELINE_CREATE_DISABLE_OPTIMIZATION_BIT : 0,
+            .stage = shaderStageCreateInfo,
+            .layout = pipelineLayout,
+            .basePipelineHandle = VK_NULL_HANDLE,
+            .basePipelineIndex = 0,
+        };
+
+        vkRes = VKD.vkCreateComputePipelines(grDevice->device, VK_NULL_HANDLE, 1, &pipelineCreateInfo,
+                                             NULL, &vkPipeline);
+        if (vkRes != VK_SUCCESS) {
+            LOGE("vkCreateComputePipelines failed (%d)\n", vkRes);
+            res = getGrResult(vkRes);
+            goto bail;
+        }
+    }
+
+    pipelineSlot = malloc(sizeof(PipelineSlot));
+    grPipeline = malloc(sizeof(GrPipeline));
+    if (grPipeline == NULL || pipelineSlot == NULL) {
         res = GR_ERROR_OUT_OF_MEMORY;
         goto bail;
     }
 
-    pipelineLayout = getVkPipelineLayout(grDevice, 1, &stage, &descriptorSetLayout);
-    if (pipelineLayout == VK_NULL_HANDLE) {
-        res = GR_ERROR_OUT_OF_MEMORY;
-        goto bail;
-    }
-
-    const VkComputePipelineCreateInfo pipelineCreateInfo = {
-        .sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
-        .pNext = NULL,
-        .flags = (pCreateInfo->flags & GR_PIPELINE_CREATE_DISABLE_OPTIMIZATION) != 0 ?
-                 VK_PIPELINE_CREATE_DISABLE_OPTIMIZATION_BIT : 0,
-        .stage = shaderStageCreateInfo,
-        .layout = pipelineLayout,
-        .basePipelineHandle = VK_NULL_HANDLE,
-        .basePipelineIndex = 0,
-    };
-
-    vkRes = VKD.vkCreateComputePipelines(grDevice->device, VK_NULL_HANDLE, 1, &pipelineCreateInfo,
-                                         NULL, &vkPipeline);
-    if (vkRes != VK_SUCCESS) {
-        LOGE("vkCreateComputePipelines failed (%d)\n", vkRes);
-        res = getGrResult(vkRes);
-        goto bail;
-    }
-
-    PipelineSlot* pipelineSlot = malloc(sizeof(PipelineSlot));
     *pipelineSlot = (PipelineSlot) {
         .pipeline = vkPipeline,
         .grColorBlendState = NULL,
     };
 
-    GrPipeline* grPipeline = malloc(sizeof(GrPipeline));
     *grPipeline = (GrPipeline) {
         .grObj = { GR_OBJ_TYPE_PIPELINE, grDevice },
         .createInfo = NULL,
@@ -842,15 +916,151 @@ GR_RESULT GR_STDCALL grCreateComputePipeline(
         .descriptorSetLayouts = { descriptorSetLayout },
         .shaderInfos = { { 0 } }, // Initialized below
         .dynamicOffsetCount = dynamicOffsetCount,
+        .tessellationModule = VK_NULL_HANDLE,
+        .patchedGeometryModule = VK_NULL_HANDLE,
+        .nestedPatchedModules = { },
     };
 
     copyPipelineShader(&grPipeline->shaderInfos[0], stage.shader);
+
+    if (grDevice->bigDescriptorSetSupported) {
+        IlcRecompiledShader recompiledShader = ilcRecompileShaderForNestedSets(grShader->code, grShader->codeSize, &grPipeline->shaderInfos[0]);
+
+        const VkShaderModuleCreateInfo nestedShaderCreateInfo = {
+            .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
+            .pNext = NULL,
+            .flags = 0,
+            .codeSize = recompiledShader.codeSize,
+            .pCode = recompiledShader.code,
+        };
+        VkResult vkRes = VKD.vkCreateShaderModule(grDevice->device, &nestedShaderCreateInfo, NULL, &nestedPatchedModule);
+        free(recompiledShader.code);
+        if (vkRes != VK_SUCCESS) {
+            LOGE("vkCreateComputePipelines failed (%d)\n", vkRes);
+            res = getGrResult(vkRes);
+            goto bail;
+        }
+        grPipeline->nestedPatchedModules[0] = nestedPatchedModule;
+
+        const VkPipelineShaderStageCreateInfo nestedShaderStageCreateInfo = {
+            .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+            .pNext = NULL,
+            .flags = 0,
+            .stage = stage.flags,
+            .module = nestedPatchedModule,
+            .pName = "main",
+            .pSpecializationInfo = NULL,
+        };
+        const VkComputePipelineCreateInfo nestedPipelineCreateInfo = {
+            .sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
+            .pNext = NULL,
+            .flags = (pCreateInfo->flags & GR_PIPELINE_CREATE_DISABLE_OPTIMIZATION) != 0 ?
+            VK_PIPELINE_CREATE_DISABLE_OPTIMIZATION_BIT : 0,
+            .stage = nestedShaderStageCreateInfo,
+            .layout = grDevice->globalPipelineLayouts.computePipelineLayout,
+            .basePipelineHandle = VK_NULL_HANDLE,
+            .basePipelineIndex = 0,
+        };
+
+        vkRes = VKD.vkCreateComputePipelines(grDevice->device, VK_NULL_HANDLE, 1, &nestedPipelineCreateInfo,
+                                             NULL, &vkPipeline);
+        pipelineSlot->pipeline = vkPipeline;
+        if (vkRes != VK_SUCCESS) {
+            LOGE("vkCreateComputePipelines failed (%d)\n", vkRes);
+            res = getGrResult(vkRes);
+            goto bail;
+        }
+    }
 
     *pPipeline = (GR_PIPELINE)grPipeline;
     return GR_SUCCESS;
 
 bail:
-    VKD.vkDestroyDescriptorSetLayout(grDevice->device, descriptorSetLayout, NULL);
-    VKD.vkDestroyPipelineLayout(grDevice->device, pipelineLayout, NULL);
+    if (pipelineSlot != NULL) {
+        free(pipelineSlot);
+    }
+    if (grPipeline != NULL) {
+        free(grPipeline);
+    }
+    if (vkPipeline != VK_NULL_HANDLE) {
+        VKD.vkDestroyPipeline(grDevice->device, vkPipeline, NULL);
+    }
+    if (descriptorSetLayout != VK_NULL_HANDLE) {
+        VKD.vkDestroyDescriptorSetLayout(grDevice->device, descriptorSetLayout, NULL);
+    }
+    if (pipelineLayout != VK_NULL_HANDLE) {
+        VKD.vkDestroyPipelineLayout(grDevice->device, pipelineLayout, NULL);
+    }
+    if (nestedPatchedModule != VK_NULL_HANDLE) {
+        VKD.vkDestroyShaderModule(grDevice->device, nestedPatchedModule, NULL);
+    }
+    free(pipelineSlot);
+    free(grPipeline);
     return res;
+}
+
+VkResult grInitializePipelineLayouts(
+    GrDevice* grDevice)
+{
+    VkPushConstantRange graphicsPushConstantRange = {
+        .stageFlags = VK_SHADER_STAGE_ALL_GRAPHICS,
+        .offset = 0,
+        .size = 2 * sizeof(uint64_t) + ILC_MAX_STRIDE_CONSTANTS * sizeof(uint32_t),
+    };
+
+    VkDescriptorSetLayout graphicsLayouts[] = {
+        grDevice->globalDescriptorSet.descriptorTableLayout,
+        grDevice->globalDescriptorSet.atomicBufferLayout,
+        grDevice->globalDescriptorSet.graphicsDynamicMemoryLayout,
+    };
+
+    const VkPipelineLayoutCreateInfo graphicsCreateInfo = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
+        .pNext = NULL,
+        .flags = 0,
+        .setLayoutCount = COUNT_OF(graphicsLayouts),
+        .pSetLayouts = graphicsLayouts,
+        .pushConstantRangeCount = 1,
+        .pPushConstantRanges = &graphicsPushConstantRange,
+    };
+
+    VkResult res = VKD.vkCreatePipelineLayout(grDevice->device, &graphicsCreateInfo, NULL, &grDevice->globalPipelineLayouts.graphicsPipelineLayout);
+    if (res != VK_SUCCESS) {
+        return res;
+    }
+    VkPushConstantRange computePushConstantRange = {
+        .stageFlags = VK_SHADER_STAGE_COMPUTE_BIT,
+        .offset = 0,
+        .size = 2 * sizeof(uint64_t) + ILC_MAX_STRIDE_CONSTANTS * sizeof(uint32_t),
+    };
+
+    VkDescriptorSetLayout computeLayouts[] = {
+        grDevice->globalDescriptorSet.descriptorTableLayout,
+        grDevice->globalDescriptorSet.atomicBufferLayout,
+        grDevice->globalDescriptorSet.computeDynamicMemoryLayout,
+    };
+
+    const VkPipelineLayoutCreateInfo computeCreateInfo = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
+        .pNext = NULL,
+        .flags = 0,
+        .setLayoutCount = COUNT_OF(computeLayouts),
+        .pSetLayouts = computeLayouts,
+        .pushConstantRangeCount = 1,
+        .pPushConstantRanges = &computePushConstantRange,
+    };
+
+    res = VKD.vkCreatePipelineLayout(grDevice->device, &computeCreateInfo, NULL, &grDevice->globalPipelineLayouts.computePipelineLayout);
+    return res;
+}
+
+void grResetPipelineLayouts(
+    GrDevice* grDevice)
+{
+    if (grDevice->globalPipelineLayouts.graphicsPipelineLayout != VK_NULL_HANDLE) {
+        VKD.vkDestroyPipelineLayout(grDevice->device, grDevice->globalPipelineLayouts.graphicsPipelineLayout, NULL);
+    }
+    if (grDevice->globalPipelineLayouts.computePipelineLayout != VK_NULL_HANDLE) {
+        VKD.vkDestroyPipelineLayout(grDevice->device, grDevice->globalPipelineLayouts.computePipelineLayout, NULL);
+    }
 }

@@ -78,6 +78,17 @@ static VkBuffer allocateAtomicCounterBuffer(
     return vkBuffer;
 }
 
+static uint32_t getVirtualDescriptorSetBufferMemoryTypes(const VkPhysicalDeviceMemoryProperties *memoryProps) {
+    uint32_t memoryTypeMask = 0;
+    for (int i = 0; i < memoryProps->memoryTypeCount; ++i) {
+        if (((VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) &
+            memoryProps->memoryTypes[i].propertyFlags) == (VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)) {
+            memoryTypeMask |= (1 << i);
+        }
+    }
+    return memoryTypeMask;
+}
+
 // Exported functions
 
 unsigned grDeviceGetQueueFamilyIndex(
@@ -570,23 +581,44 @@ GR_RESULT GR_STDCALL grCreateDevice(
         VK_KHR_SWAPCHAIN_EXTENSION_NAME,
         NULL,
         NULL,
+        NULL,
+        NULL,
     };
 
     bool mutableDescriptorsExtensionSupported = false;
     bool descriptorIndexingSupported = false;
-    unsigned enabledDeviceExtensionCount = COUNT_OF(deviceExtensions) - 2;
+    bool inlineUniformBlockSupported = false;
+    bool pushDescriptorSetSupported = false;
+    unsigned enabledDeviceExtensionCount = COUNT_OF(deviceExtensions) - 4;
     for (unsigned i = 0; i < extensionCount; ++i) {
         if (strcmp(extensionProperties[i].extensionName, VK_VALVE_MUTABLE_DESCRIPTOR_TYPE_EXTENSION_NAME) == 0) {
             mutableDescriptorsExtensionSupported = true;
         } else if (strcmp(extensionProperties[i].extensionName, VK_EXT_DESCRIPTOR_INDEXING_EXTENSION_NAME) == 0) {
             descriptorIndexingSupported = true;
+        } else if (strcmp(extensionProperties[i].extensionName, VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME) == 0) {
+            pushDescriptorSetSupported = true;
+        } else if (strcmp(extensionProperties[i].extensionName, VK_EXT_INLINE_UNIFORM_BLOCK_EXTENSION_NAME) == 0) {
+            inlineUniformBlockSupported = true;
         }
     }
 
     bool mutableDescriptorsSupported = mutableDescriptorsExtensionSupported && descriptorIndexingSupported;
+    // TODO: query for features support (RADV supports everything anyway)
+
+    VkPhysicalDeviceMemoryProperties memoryProperties;
+    vki.vkGetPhysicalDeviceMemoryProperties(grPhysicalGpu->physicalDevice, &memoryProperties);
+
+    unsigned virtualDescriptorSetMemoryTypeMask = getVirtualDescriptorSetBufferMemoryTypes(&memoryProperties);
+    bool bigDescriptorSetSupported = inlineUniformBlockSupported && descriptorIndexingSupported && (virtualDescriptorSetMemoryTypeMask >= 0);
+    if (mutableDescriptorsSupported || bigDescriptorSetSupported) {
+        deviceExtensions[enabledDeviceExtensionCount++] = VK_EXT_DESCRIPTOR_INDEXING_EXTENSION_NAME;
+        deviceExtensions[enabledDeviceExtensionCount++] = VK_EXT_INLINE_UNIFORM_BLOCK_EXTENSION_NAME;
+    }
     if (mutableDescriptorsSupported) {
-            deviceExtensions[enabledDeviceExtensionCount++] = VK_EXT_DESCRIPTOR_INDEXING_EXTENSION_NAME;
-            deviceExtensions[enabledDeviceExtensionCount++] = VK_VALVE_MUTABLE_DESCRIPTOR_TYPE_EXTENSION_NAME;
+        deviceExtensions[enabledDeviceExtensionCount++] = VK_VALVE_MUTABLE_DESCRIPTOR_TYPE_EXTENSION_NAME;
+    }
+    if (pushDescriptorSetSupported) {
+        deviceExtensions[enabledDeviceExtensionCount++] = VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME;
     }
     VkPhysicalDeviceMutableDescriptorTypeFeaturesVALVE mutableDescriptorTypeFeatures = {
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MUTABLE_DESCRIPTOR_TYPE_FEATURES_VALVE,
@@ -609,11 +641,29 @@ GR_RESULT GR_STDCALL grCreateDevice(
         .pNext = &extendedDynamicState,
         .shaderDemoteToHelperInvocation = VK_TRUE,
     };
+    VkPhysicalDeviceInlineUniformBlockFeaturesEXT inlineUniformBlock = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_INLINE_UNIFORM_BLOCK_FEATURES_EXT,
+        .pNext = &demoteToHelperInvocation,
+        .inlineUniformBlock = bigDescriptorSetSupported ? VK_TRUE : VK_FALSE,
+        .descriptorBindingInlineUniformBlockUpdateAfterBind = bigDescriptorSetSupported ? VK_TRUE : VK_FALSE,
+    };
     VkPhysicalDeviceVulkan12Features vulkan12DeviceFeatures = {
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES,
-        .pNext = &demoteToHelperInvocation,
-        .descriptorIndexing = mutableDescriptorsSupported ? VK_TRUE : VK_FALSE,
-        .descriptorBindingPartiallyBound = mutableDescriptorsSupported ? VK_TRUE : VK_FALSE,
+        .pNext = &inlineUniformBlock,
+        .bufferDeviceAddressCaptureReplay = bigDescriptorSetSupported ? VK_TRUE : VK_FALSE,
+        .bufferDeviceAddress = bigDescriptorSetSupported ? VK_TRUE : VK_FALSE,
+        .descriptorIndexing = bigDescriptorSetSupported || mutableDescriptorsSupported ? VK_TRUE : VK_FALSE,
+        .descriptorBindingPartiallyBound = bigDescriptorSetSupported || mutableDescriptorsSupported ? VK_TRUE : VK_FALSE,
+        .descriptorBindingUpdateUnusedWhilePending = bigDescriptorSetSupported ? VK_TRUE : VK_FALSE,
+        .descriptorBindingUniformBufferUpdateAfterBind = bigDescriptorSetSupported ? VK_TRUE : VK_FALSE,
+        .descriptorBindingSampledImageUpdateAfterBind = bigDescriptorSetSupported ? VK_TRUE : VK_FALSE,
+        .descriptorBindingStorageImageUpdateAfterBind = bigDescriptorSetSupported ? VK_TRUE : VK_FALSE,
+        .descriptorBindingStorageBufferUpdateAfterBind = bigDescriptorSetSupported ? VK_TRUE : VK_FALSE,
+        .descriptorBindingUniformTexelBufferUpdateAfterBind = bigDescriptorSetSupported ? VK_TRUE : VK_FALSE,
+        .descriptorBindingStorageTexelBufferUpdateAfterBind = bigDescriptorSetSupported ? VK_TRUE : VK_FALSE,
+        .shaderUniformTexelBufferArrayDynamicIndexing = bigDescriptorSetSupported ? VK_TRUE : VK_FALSE,
+        .shaderStorageTexelBufferArrayDynamicIndexing = bigDescriptorSetSupported ? VK_TRUE : VK_FALSE,
+        .uniformBufferStandardLayout = bigDescriptorSetSupported ? VK_TRUE : VK_FALSE,
         .samplerMirrorClampToEdge = VK_TRUE,
         .separateDepthStencilLayouts = VK_TRUE,
     };
@@ -638,6 +688,11 @@ GR_RESULT GR_STDCALL grCreateDevice(
             .occlusionQueryPrecise = VK_TRUE,
             .pipelineStatisticsQuery = VK_TRUE,
             .fragmentStoresAndAtomics = VK_TRUE,
+            .shaderInt64 = VK_TRUE,//TODO: try to fallback to 32 bit version if not present or if big descriptors aren't supported
+            .shaderUniformBufferArrayDynamicIndexing = bigDescriptorSetSupported ? VK_TRUE : VK_FALSE,
+            .shaderSampledImageArrayDynamicIndexing = bigDescriptorSetSupported ? VK_TRUE : VK_FALSE,
+            .shaderStorageBufferArrayDynamicIndexing = bigDescriptorSetSupported ? VK_TRUE : VK_FALSE,
+            .shaderStorageImageArrayDynamicIndexing = bigDescriptorSetSupported ? VK_TRUE : VK_FALSE,
         },
     };
 
@@ -655,6 +710,7 @@ GR_RESULT GR_STDCALL grCreateDevice(
     };
 
     vkRes = vki.vkCreateDevice(grPhysicalGpu->physicalDevice, &createInfo, NULL, &vkDevice);
+
     if (vkRes != VK_SUCCESS) {
         LOGE("vkCreateDevice failed (%d)\n", vkRes);
 
@@ -671,10 +727,12 @@ GR_RESULT GR_STDCALL grCreateDevice(
 
     vulkanLoaderDeviceInit(&vkd, vkDevice);
 
-    VkPhysicalDeviceMemoryProperties memoryProperties;
-    vki.vkGetPhysicalDeviceMemoryProperties(grPhysicalGpu->physicalDevice, &memoryProperties);
-
-    GrDevice* grDevice = malloc(sizeof(GrDevice));
+    GrDevice* grDevice = NULL;
+    grDevice = malloc(sizeof(GrDevice));
+    if (grDevice == NULL) {
+        res = GR_ERROR_INITIALIZATION_FAILED;
+        goto bail;
+    }
     *grDevice = (GrDevice) {
         .grBaseObj = { GR_OBJ_TYPE_DEVICE },
         .vkd = vkd,
@@ -698,7 +756,14 @@ GR_RESULT GR_STDCALL grCreateDevice(
             .clearRenderPassCount = 0,
             .clearRenderPassLock = SRWLOCK_INIT,
         },
+        .globalDescriptorSet = {
+            .descriptorCount = BIG_DESCRIPTOR_SET_SIZE,
+            .vDescriptorSetMemoryTypes = virtualDescriptorSetMemoryTypeMask,
+        },
+        .globalPipelineLayouts = {},
         .mutableDescriptorsSupported = mutableDescriptorsSupported,
+        .bigDescriptorSetSupported = bigDescriptorSetSupported,
+        .pushDescriptorSetSupported = pushDescriptorSetSupported,
     };
 
     // Allow queue muxing when the driver doesn't expose certain queue types
@@ -710,6 +775,19 @@ GR_RESULT GR_STDCALL grCreateDevice(
         allocateAtomicCounterBuffer(grDevice, UNIVERSAL_ATOMIC_COUNTERS_COUNT);
     grDevice->computeAtomicCounterBuffer =
         allocateAtomicCounterBuffer(grDevice, COMPUTE_ATOMIC_COUNTERS_COUNT);
+
+    if (bigDescriptorSetSupported) {
+        vkRes = grInitializeGlobalDescriptorSet(grDevice);
+        if (vkRes != VK_SUCCESS) {
+            res = GR_ERROR_INITIALIZATION_FAILED;
+            goto bail;
+        }
+        vkRes = grInitializePipelineLayouts(grDevice);
+        if (vkRes != VK_SUCCESS) {
+            res = GR_ERROR_INITIALIZATION_FAILED;
+            goto bail;
+        }
+    }
 
     *pDevice = (GR_DEVICE)grDevice;
 
@@ -723,6 +801,12 @@ bail:
     free(queueCreateInfos);
 
     if (res != GR_SUCCESS) {
+        if (grDevice != NULL) {
+            grResetPipelineLayouts(grDevice);
+            grResetGlobalDescriptorSet(grDevice);
+            free(grDevice);
+        }
+
         vkd.vkDestroyDevice(vkDevice, NULL);
     }
 
@@ -756,6 +840,9 @@ GR_RESULT GR_STDCALL grDestroyDevice(
     }
     free(grDevice->renderPassPool.clearRenderPasses);
     ReleaseSRWLockExclusive(&grDevice->renderPassPool.clearRenderPassLock);
+
+    grResetPipelineLayouts(grDevice);
+    grResetGlobalDescriptorSet(grDevice);
 
     VKD.vkDestroyDevice(grDevice->device, NULL);
     free(grDevice);

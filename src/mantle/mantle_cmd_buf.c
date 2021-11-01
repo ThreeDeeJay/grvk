@@ -5,10 +5,11 @@
 
 typedef enum _DirtyFlags {
     FLAG_DIRTY_DESCRIPTOR_SETS      = 1u << 0,
-    FLAG_DIRTY_FRAMEBUFFER          = 1u << 1,
-    FLAG_DIRTY_RENDER_PASS          = 1u << 2,
-    FLAG_DIRTY_PIPELINE             = 1u << 3,
-    FLAG_DIRTY_DYNAMIC_OFFSET       = 1u << 4,
+    FLAG_DIRTY_DYNAMIC_DESCRIPTORS  = 1u << 1,
+    FLAG_DIRTY_FRAMEBUFFER          = 1u << 2,
+    FLAG_DIRTY_RENDER_PASS          = 1u << 3,
+    FLAG_DIRTY_PIPELINE             = 1u << 4,
+    FLAG_DIRTY_DYNAMIC_OFFSET       = 1u << 5,
 } DirtyFlags;
 
 
@@ -593,7 +594,7 @@ static void copyDescriptorSetSlot(
             uint32_t stride = slot->buffer.stride;
             VKD.vkCmdPushConstants(grCmdBuffer->commandBuffer, vkPipelineLayout,
                                    VK_SHADER_STAGE_VERTEX_BIT,
-                                   descriptorSlotInfo->strideIndex * sizeof(uint32_t),
+                                   descriptorSlotInfo->strideIndex * sizeof(uint32_t) + sizeof(uint64_t) * 2,
                                    sizeof(uint32_t), &stride);
         }
     } else {
@@ -726,8 +727,8 @@ static void fillDescriptorSetSlot(
             // Pass memory view stride through push constants
             uint32_t stride = slot->buffer.stride;
             VKD.vkCmdPushConstants(grCmdBuffer->commandBuffer, vkPipelineLayout,
-                                   VK_SHADER_STAGE_VERTEX_BIT,
-                                   descriptorSlotInfo->strideIndex * sizeof(uint32_t),
+                                   VK_SHADER_STAGE_ALL_GRAPHICS,
+                                   descriptorSlotInfo->strideIndex * sizeof(uint32_t) + sizeof(uint64_t) * 2,
                                    sizeof(uint32_t), &stride);
         }
     } else {
@@ -941,6 +942,149 @@ static void grCmdBufferUpdateDescriptorSets(
     }
 }
 
+static void createDynamicDescriptorSet(
+    GrCmdBuffer* grCmdBuffer,
+    VkPipelineBindPoint vkBindPoint)
+{
+    const GrDevice* grDevice = GET_OBJ_DEVICE(grCmdBuffer);
+    BindPoint* bindPoint = &grCmdBuffer->bindPoints[vkBindPoint];
+
+    VkResult vkRes;
+    for (unsigned i = 0; i < 2; i++) {
+        if (grCmdBuffer->descriptorPoolIndex < grCmdBuffer->descriptorPoolCount) {
+            const VkDescriptorSetAllocateInfo descSetAllocateInfo = {
+                .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
+                .pNext = NULL,
+                .descriptorPool = grCmdBuffer->descriptorPools[grCmdBuffer->descriptorPoolIndex],
+                .descriptorSetCount = 1,
+                .pSetLayouts = vkBindPoint == VK_PIPELINE_BIND_POINT_COMPUTE ? &grDevice->globalDescriptorSet.computeDynamicMemoryLayout : &grDevice->globalDescriptorSet.graphicsDynamicMemoryLayout,
+            };
+
+            vkRes = VKD.vkAllocateDescriptorSets(grDevice->device, &descSetAllocateInfo,
+                                                 &bindPoint->descriptorSets[0]);
+            if (vkRes == VK_SUCCESS) {
+                break;
+            } else if (vkRes != VK_ERROR_OUT_OF_POOL_MEMORY) {
+                LOGE("vkAllocateDescriptorSets failed (%d)\n", vkRes);
+                break;
+            } else if (i > 0) {
+                LOGE("descriptor set allocation failed with a new pool\n");
+                assert(false);
+            } else {
+                // Use the next pool
+                grCmdBuffer->descriptorPoolIndex++;
+            }
+        }
+
+        if (grCmdBuffer->descriptorPoolIndex == grCmdBuffer->descriptorPoolCount) {
+            // Need to allocate a new pool
+            VkDescriptorPool descriptorPool = getVkDescriptorPool(grDevice);
+
+            // Track descriptor pool
+            grCmdBuffer->descriptorPoolCount++;
+            grCmdBuffer->descriptorPools = realloc(grCmdBuffer->descriptorPools,
+                                                   grCmdBuffer->descriptorPoolCount *
+                                                   sizeof(VkDescriptorPool));
+            grCmdBuffer->descriptorPools[grCmdBuffer->descriptorPoolCount - 1] = descriptorPool;
+        }
+    }
+
+    VkDescriptorBufferInfo bufferInfo = bindPoint->dynamicMemoryView.buffer.bufferInfo;
+    bufferInfo.offset = 0;
+
+    VkWriteDescriptorSet writeSet = {
+        .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+        .pNext = NULL,
+        .dstSet = bindPoint->descriptorSets[0],
+        .dstBinding = BIG_DESCRIPTOR_DYNAMIC_BUFFER_BINDING_ID,
+        .dstArrayElement = 0,
+        .descriptorCount = 1,
+        .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC,
+        .pImageInfo = NULL,
+        .pBufferInfo = &bufferInfo,
+        .pTexelBufferView = NULL,
+    };
+
+    VKD.vkUpdateDescriptorSets(grDevice->device, 1, &writeSet, 0, NULL);
+}
+
+static void grCmdBufferBindBigDescriptorSets(
+    GrCmdBuffer* grCmdBuffer,
+    VkPipelineBindPoint vkBindPoint,
+    bool bindStaticDescriptorSet,
+    bool bindDynamicDescriptorSet,
+    bool bindDynamicOffset)
+{
+    const GrDevice* grDevice = GET_OBJ_DEVICE(grCmdBuffer);
+    const BindPoint* bindPoint = &grCmdBuffer->bindPoints[vkBindPoint];
+
+    VkDescriptorSet descriptorSets[3];
+    unsigned startDescSet = 0;
+    unsigned descSetCount = 0;
+    unsigned storageBufferOffset;
+    VkPipelineLayout pipelineLayout = vkBindPoint == VK_PIPELINE_BIND_POINT_COMPUTE ? grDevice->globalPipelineLayouts.computePipelineLayout : grDevice->globalPipelineLayouts.graphicsPipelineLayout;
+    if (bindStaticDescriptorSet) {
+        descSetCount++;
+        descriptorSets[descSetCount - 1] = grDevice->globalDescriptorSet.descriptorTable;
+    } else {
+        startDescSet = BIG_DESCRIPTOR_ATOMIC_DESCRIPTOR_SET_INDEX;
+    }
+    descSetCount++;
+    descriptorSets[descSetCount - 1] = grCmdBuffer->atomicDescriptorSet;
+    if ((bindDynamicDescriptorSet || bindDynamicOffset) && bindPoint->dynamicMemoryView.buffer.bufferInfo.buffer != VK_NULL_HANDLE) {
+        if (grDevice->pushDescriptorSetSupported) {
+            VkDescriptorBufferInfo bufferInfo = bindPoint->dynamicMemoryView.buffer.bufferInfo;
+            bufferInfo.offset = bindPoint->dynamicOffset;
+
+            VkWriteDescriptorSet writeSet = {
+                .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+                .pNext = NULL,
+                .dstSet = VK_NULL_HANDLE,// isn't needed
+                .dstBinding = BIG_DESCRIPTOR_DYNAMIC_BUFFER_BINDING_ID,
+                .dstArrayElement = 0,
+                .descriptorCount = 1,
+                .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+                .pImageInfo = NULL,
+                .pBufferInfo = &bufferInfo,
+                .pTexelBufferView = NULL,
+            };
+            VKD.vkCmdPushDescriptorSetKHR(
+                grCmdBuffer->commandBuffer,
+                vkBindPoint,
+                pipelineLayout,
+                BIG_DESCRIPTOR_DYNAMIC_DESCRIPTOR_SET_INDEX,
+                1, &writeSet);
+        } else {
+            if (bindDynamicDescriptorSet) {
+                createDynamicDescriptorSet(grCmdBuffer, vkBindPoint);
+            }
+            // just pick the first
+            descSetCount++;
+            descriptorSets[descSetCount - 1] = bindPoint->descriptorSets[0];
+            storageBufferOffset = bindPoint->dynamicOffset;
+        }
+        uint32_t strideValue = bindPoint->dynamicMemoryView.buffer.stride;
+        VKD.vkCmdPushConstants(grCmdBuffer->commandBuffer, pipelineLayout,
+                               vkBindPoint == VK_PIPELINE_BIND_POINT_COMPUTE ? VK_SHADER_STAGE_COMPUTE_BIT : VK_SHADER_STAGE_ALL_GRAPHICS,
+                               sizeof(VkDeviceAddress) * 2,
+                               sizeof(uint32_t), &strideValue);
+    }
+    if (descSetCount > 0) {
+        VKD.vkCmdBindDescriptorSets(grCmdBuffer->commandBuffer, vkBindPoint,
+                                    pipelineLayout,
+                                    startDescSet, descSetCount, descriptorSets,
+                                    ((bindDynamicDescriptorSet || bindDynamicOffset) && !grDevice->pushDescriptorSetSupported) ? 1 : 0,
+                                    &storageBufferOffset);
+    }
+    VkDeviceAddress descriptorSetSlots = bindPoint->grDescriptorSet->descriptorSetAddress + (VkDeviceAddress)(bindPoint->slotOffset * sizeof(uint64_t));
+    if (bindStaticDescriptorSet) {
+        VKD.vkCmdPushConstants(grCmdBuffer->commandBuffer, pipelineLayout,
+                               vkBindPoint == VK_PIPELINE_BIND_POINT_COMPUTE ? VK_SHADER_STAGE_COMPUTE_BIT : VK_SHADER_STAGE_ALL_GRAPHICS,
+                               0,
+                               sizeof(VkDeviceAddress), &descriptorSetSlots);
+    }
+}
+
 static void grCmdBufferBindDescriptorSets(
     GrCmdBuffer* grCmdBuffer,
     VkPipelineBindPoint vkBindPoint)
@@ -969,14 +1113,22 @@ static void grCmdBufferUpdateResources(
     GrPipeline* grPipeline = bindPoint->grPipeline;
     uint32_t dirtyFlags = bindPoint->dirtyFlags;
 
-    if (dirtyFlags & FLAG_DIRTY_DESCRIPTOR_SETS) {
-        grCmdBufferUpdateDescriptorSets(grCmdBuffer, vkBindPoint);
-    }
+    if (grDevice->bigDescriptorSetSupported) {
+        grCmdBufferBindBigDescriptorSets(
+            grCmdBuffer,
+            vkBindPoint,
+            dirtyFlags & FLAG_DIRTY_DESCRIPTOR_SETS,
+            dirtyFlags & FLAG_DIRTY_DYNAMIC_DESCRIPTORS,
+            dirtyFlags & FLAG_DIRTY_DYNAMIC_OFFSET);
+    } else {
+        if (dirtyFlags & (FLAG_DIRTY_DESCRIPTOR_SETS | FLAG_DIRTY_DYNAMIC_DESCRIPTORS)) {
+            grCmdBufferUpdateDescriptorSets(grCmdBuffer, vkBindPoint);
+        }
 
-    if (dirtyFlags & (FLAG_DIRTY_DESCRIPTOR_SETS | FLAG_DIRTY_DYNAMIC_OFFSET)) {
-        grCmdBufferBindDescriptorSets(grCmdBuffer, vkBindPoint);
+        if (dirtyFlags & (FLAG_DIRTY_DESCRIPTOR_SETS | FLAG_DIRTY_DYNAMIC_DESCRIPTORS | FLAG_DIRTY_DYNAMIC_OFFSET)) {
+            grCmdBufferBindDescriptorSets(grCmdBuffer, vkBindPoint);
+        }
     }
-
     if (dirtyFlags & FLAG_DIRTY_RENDER_PASS) {
         bool attachmentUsed[GR_MAX_COLOR_TARGETS + 1];
         for (unsigned i = 0; i < grCmdBuffer->attachmentCount; ++i) {
@@ -1247,6 +1399,9 @@ GR_VOID GR_STDCALL grCmdBindDynamicMemoryView(
 {
     LOGT("%p 0x%X %p\n", cmdBuffer, pipelineBindPoint, pMemView);
     GrCmdBuffer* grCmdBuffer = (GrCmdBuffer*)cmdBuffer;
+    if (pMemView == NULL) {
+        return;
+    }
     const GrGpuMemory* grGpuMemory = (GrGpuMemory*)pMemView->mem;
     VkPipelineBindPoint vkBindPoint = getVkPipelineBindPoint(pipelineBindPoint);
     BindPoint* bindPoint = &grCmdBuffer->bindPoints[vkBindPoint];
@@ -1275,7 +1430,7 @@ GR_VOID GR_STDCALL grCmdBindDynamicMemoryView(
             },
         };
 
-        bindPoint->dirtyFlags |= FLAG_DIRTY_DESCRIPTOR_SETS;
+        bindPoint->dirtyFlags |= FLAG_DIRTY_DYNAMIC_DESCRIPTORS;
     }
 }
 

@@ -98,12 +98,16 @@ GR_RESULT GR_STDCALL grCreateCommandBuffer(
     }
 
     VkBuffer atomicCounterBuffer;
+    VkDescriptorSet atomicDescriptorSet;
     if (pCreateInfo->queueType == GR_QUEUE_UNIVERSAL) {
         atomicCounterBuffer = grDevice->universalAtomicCounterBuffer;
+        atomicDescriptorSet = grDevice->globalDescriptorSet.universalQueueAtomicCounterSet;
     } else if (pCreateInfo->queueType == GR_QUEUE_COMPUTE) {
         atomicCounterBuffer = grDevice->computeAtomicCounterBuffer;
+        atomicDescriptorSet = grDevice->globalDescriptorSet.computeQueueAtomicCounterSet;
     } else {
         atomicCounterBuffer = VK_NULL_HANDLE;
+        atomicDescriptorSet = VK_NULL_HANDLE;
     }
 
     GrCmdBuffer* grCmdBuffer = malloc(sizeof(GrCmdBuffer));
@@ -113,6 +117,7 @@ GR_RESULT GR_STDCALL grCreateCommandBuffer(
         .commandBuffer = vkCommandBuffer,
         .grQueueType = pCreateInfo->queueType,
         .atomicCounterBuffer = atomicCounterBuffer,
+        .atomicDescriptorSet = atomicDescriptorSet,
         .isBuilding = false,
         .bindPoints = { { 0 }, { 0 } },
         .grViewportState = NULL,

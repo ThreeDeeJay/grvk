@@ -175,6 +175,7 @@ void vulkanLoaderDeviceInit(
     LOAD_VULKAN_DEV_FN(vkd, device, vkGetBufferMemoryRequirements);
     LOAD_VULKAN_DEV_FN(vkd, device, vkGetBufferMemoryRequirements2);
     LOAD_VULKAN_DEV_FN(vkd, device, vkGetDeviceMemoryCommitment);
+    LOAD_VULKAN_DEV_FN(vkd, device, vkGetBufferDeviceAddress);
     LOAD_VULKAN_DEV_FN(vkd, device, vkGetDeviceQueue);
     LOAD_VULKAN_DEV_FN(vkd, device, vkGetEventStatus);
     LOAD_VULKAN_DEV_FN(vkd, device, vkGetFenceStatus);
@@ -202,6 +203,8 @@ void vulkanLoaderDeviceInit(
     LOAD_VULKAN_DEV_FN(vkd, device, vkUpdateDescriptorSetWithTemplate);
     LOAD_VULKAN_DEV_FN(vkd, device, vkUpdateDescriptorSets);
     LOAD_VULKAN_DEV_FN(vkd, device, vkWaitForFences);
+
+    LOAD_VULKAN_DEV_FN(vkd, device, vkCmdPushDescriptorSetKHR);
 
 #ifdef VK_KHR_swapchain
     LOAD_VULKAN_DEV_FN(vkd, device, vkCreateSwapchainKHR);
