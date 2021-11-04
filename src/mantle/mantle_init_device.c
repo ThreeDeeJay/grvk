@@ -601,17 +601,75 @@ GR_RESULT GR_STDCALL grCreateDevice(
             inlineUniformBlockSupported = true;
         }
     }
-
-    bool mutableDescriptorsSupported = mutableDescriptorsExtensionSupported && descriptorIndexingSupported;
-    // TODO: query for features support (RADV supports everything anyway)
+    VkPhysicalDeviceMutableDescriptorTypeFeaturesVALVE queriedMutableDescriptorTypeFeatures = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MUTABLE_DESCRIPTOR_TYPE_FEATURES_VALVE,
+        .pNext = NULL,
+    };
+    VkPhysicalDeviceInlineUniformBlockFeaturesEXT queriedInlineBlockFeatures = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_INLINE_UNIFORM_BLOCK_FEATURES_EXT,
+        .pNext = &queriedMutableDescriptorTypeFeatures,
+    };
+    VkPhysicalDeviceVulkan12Features queriedVulkan12DeviceFeatures = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES,
+        .pNext = &queriedInlineBlockFeatures,
+    };
+    VkPhysicalDeviceFeatures2 queriedVulkan2DeviceFeatures = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
+        .pNext = &queriedVulkan12DeviceFeatures,
+    };
+    vki.vkGetPhysicalDeviceFeatures2(grPhysicalGpu->physicalDevice, &queriedVulkan2DeviceFeatures);
+    VkPhysicalDeviceInlineUniformBlockPropertiesEXT queriedInlineUniformBlocksProperties = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_INLINE_UNIFORM_BLOCK_PROPERTIES_EXT,
+        .pNext = NULL,
+    };
+    VkPhysicalDeviceVulkan12Properties queriedVulkan12Properties = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_PROPERTIES,
+        .pNext = &queriedInlineUniformBlocksProperties,
+    };
+    VkPhysicalDeviceProperties2 queriedVulkan2DeviceProperties = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2,
+        .pNext = &queriedVulkan12Properties,
+    };
+    vki.vkGetPhysicalDeviceProperties2(grPhysicalGpu->physicalDevice, &queriedVulkan2DeviceProperties);
+    bool mutableDescriptorsSupported = mutableDescriptorsExtensionSupported && descriptorIndexingSupported &&
+        queriedVulkan12DeviceFeatures.descriptorIndexing &&
+        queriedVulkan12DeviceFeatures.descriptorBindingPartiallyBound &&
+        queriedMutableDescriptorTypeFeatures.mutableDescriptorType;
 
     VkPhysicalDeviceMemoryProperties memoryProperties;
     vki.vkGetPhysicalDeviceMemoryProperties(grPhysicalGpu->physicalDevice, &memoryProperties);
 
     unsigned virtualDescriptorSetMemoryTypeMask = getVirtualDescriptorSetBufferMemoryTypes(&memoryProperties);
-    bool bigDescriptorSetSupported = inlineUniformBlockSupported && descriptorIndexingSupported && (virtualDescriptorSetMemoryTypeMask >= 0);
+    bool bigDescriptorSetSupported = inlineUniformBlockSupported && descriptorIndexingSupported && (virtualDescriptorSetMemoryTypeMask >= 0) &&
+        queriedVulkan12DeviceFeatures.bufferDeviceAddressCaptureReplay &&
+        queriedVulkan12DeviceFeatures.bufferDeviceAddress &&
+        queriedVulkan12DeviceFeatures.descriptorIndexing &&
+        queriedVulkan12DeviceFeatures.descriptorBindingPartiallyBound &&
+        queriedVulkan12DeviceFeatures.descriptorBindingUpdateUnusedWhilePending &&
+        queriedVulkan12DeviceFeatures.descriptorBindingUniformBufferUpdateAfterBind &&
+        queriedVulkan12DeviceFeatures.descriptorBindingSampledImageUpdateAfterBind &&
+        queriedVulkan12DeviceFeatures.descriptorBindingStorageImageUpdateAfterBind &&
+        queriedVulkan12DeviceFeatures.descriptorBindingStorageBufferUpdateAfterBind &&
+        queriedVulkan12DeviceFeatures.descriptorBindingUniformTexelBufferUpdateAfterBind &&
+        queriedVulkan12DeviceFeatures.descriptorBindingStorageTexelBufferUpdateAfterBind &&
+        queriedVulkan12DeviceFeatures.shaderUniformTexelBufferArrayDynamicIndexing &&
+        queriedVulkan12DeviceFeatures.shaderStorageTexelBufferArrayDynamicIndexing &&
+        queriedVulkan2DeviceFeatures.features.shaderUniformBufferArrayDynamicIndexing &&
+        queriedVulkan2DeviceFeatures.features.shaderSampledImageArrayDynamicIndexing &&
+        queriedVulkan2DeviceFeatures.features.shaderStorageBufferArrayDynamicIndexing &&
+        queriedVulkan2DeviceFeatures.features.shaderStorageImageArrayDynamicIndexing &&
+        queriedVulkan12DeviceFeatures.uniformBufferStandardLayout &&
+        queriedInlineBlockFeatures.inlineUniformBlock &&
+        queriedInlineBlockFeatures.descriptorBindingInlineUniformBlockUpdateAfterBind &&
+        queriedInlineUniformBlocksProperties.maxPerStageDescriptorUpdateAfterBindInlineUniformBlocks >= BIG_DESCRIPTOR_SET_SIZE * sizeof(uint64_t) &&
+        queriedVulkan12Properties.maxPerStageDescriptorUpdateAfterBindSamplers >= BIG_DESCRIPTOR_SET_SIZE &&
+        queriedVulkan12Properties.maxPerStageDescriptorUpdateAfterBindStorageBuffers >= BIG_DESCRIPTOR_SET_SIZE &&
+        queriedVulkan12Properties.maxPerStageDescriptorUpdateAfterBindSampledImages >= BIG_DESCRIPTOR_SET_SIZE &&
+        queriedVulkan12Properties.maxPerStageDescriptorUpdateAfterBindStorageImages >= BIG_DESCRIPTOR_SET_SIZE;
     if (mutableDescriptorsSupported || bigDescriptorSetSupported) {
         deviceExtensions[enabledDeviceExtensionCount++] = VK_EXT_DESCRIPTOR_INDEXING_EXTENSION_NAME;
+    }
+    if (bigDescriptorSetSupported) {
         deviceExtensions[enabledDeviceExtensionCount++] = VK_EXT_INLINE_UNIFORM_BLOCK_EXTENSION_NAME;
     }
     if (mutableDescriptorsSupported) {
