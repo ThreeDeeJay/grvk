@@ -109,6 +109,7 @@ GR_RESULT GR_STDCALL grCreateImageView(
     GrImageView* grImageView = malloc(sizeof(GrImageView));
     *grImageView = (GrImageView) {
         .grObj = { GR_OBJ_TYPE_IMAGE_VIEW, grDevice },
+        .grParentImage = grImage,
         .imageView = vkImageView,
         .format = grImage->format,
         .isStorageImage = isStorageImage,
@@ -177,6 +178,7 @@ GR_RESULT GR_STDCALL grCreateColorTargetView(
     GrColorTargetView* grColorTargetView = malloc(sizeof(GrColorTargetView));
     *grColorTargetView = (GrColorTargetView) {
         .grObj = { GR_OBJ_TYPE_COLOR_TARGET_VIEW, grDevice },
+        .grParentImage = grImage,
         .imageView = vkImageView,
         .format = createInfo.format,
         .extent = {
@@ -184,6 +186,7 @@ GR_RESULT GR_STDCALL grCreateColorTargetView(
             MIP(grImage->extent.height, pCreateInfo->mipLevel),
             pCreateInfo->arraySize,
         },
+        .subresourceRange = createInfo.subresourceRange,
     };
 
     *pView = (GR_COLOR_TARGET_VIEW)grColorTargetView;
@@ -267,6 +270,7 @@ GR_RESULT GR_STDCALL grCreateDepthStencilView(
     GrDepthStencilView* grDepthStencilView = malloc(sizeof(GrDepthStencilView));
     *grDepthStencilView = (GrDepthStencilView) {
         .grObj = { GR_OBJ_TYPE_DEPTH_STENCIL_VIEW, grDevice },
+        .grParentImage = grImage,
         .imageView = vkImageView,
         .format = createInfo.format,
         .extent = {
@@ -274,6 +278,7 @@ GR_RESULT GR_STDCALL grCreateDepthStencilView(
             MIP(grImage->extent.height, pCreateInfo->mipLevel),
             pCreateInfo->arraySize,
         },
+        .subresourceRange = createInfo.subresourceRange,
     };
 
     *pView = (GR_DEPTH_STENCIL_VIEW)grDepthStencilView;
