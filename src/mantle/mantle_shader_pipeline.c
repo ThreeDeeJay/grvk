@@ -754,10 +754,12 @@ GR_RESULT GR_STDCALL grCreateGraphicsPipeline(
             if (stage->flags == VK_SHADER_STAGE_TESSELLATION_CONTROL_BIT) {
                 // use patched shader instead of one provided
                 nestedRecompiledShader = ilcRecompileShaderForNestedSets(tessRecompiledShader.code, tessRecompiledShader.codeSize,
+                                                                         grDevice->bigMutableDescriptorSetSupported,
                                                                          &grPipeline->shaderInfos[i]);
             } else {
                 GrShader* grShader = (GrShader*)stage->shader->shader;
                 nestedRecompiledShader = ilcRecompileShaderForNestedSets(grShader->code, grShader->codeSize,
+                                                                         grDevice->bigMutableDescriptorSetSupported,
                                                                          &grPipeline->shaderInfos[i]);
             }
             const VkShaderModuleCreateInfo patchedShaderCreateInfo = {
@@ -924,7 +926,9 @@ GR_RESULT GR_STDCALL grCreateComputePipeline(
     copyPipelineShader(&grPipeline->shaderInfos[0], stage.shader);
 
     if (grDevice->bigDescriptorSetSupported) {
-        IlcRecompiledShader recompiledShader = ilcRecompileShaderForNestedSets(grShader->code, grShader->codeSize, &grPipeline->shaderInfos[0]);
+        IlcRecompiledShader recompiledShader = ilcRecompileShaderForNestedSets(grShader->code, grShader->codeSize,
+                                                                               grDevice->bigMutableDescriptorSetSupported,
+                                                                               &grPipeline->shaderInfos[0]);
 
         const VkShaderModuleCreateInfo nestedShaderCreateInfo = {
             .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,

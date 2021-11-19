@@ -820,7 +820,9 @@ GR_RESULT GR_STDCALL grCreateDevice(
         },
         .globalPipelineLayouts = {},
         .mutableDescriptorsSupported = mutableDescriptorsSupported,
+        .mutableSamplerDescriptorSupported = false,// initialized below
         .bigDescriptorSetSupported = bigDescriptorSetSupported,
+        .bigMutableDescriptorSetSupported = false, // initialized below
         .pushDescriptorSetSupported = pushDescriptorSetSupported,
     };
 
@@ -834,6 +836,64 @@ GR_RESULT GR_STDCALL grCreateDevice(
     grDevice->computeAtomicCounterBuffer =
         allocateAtomicCounterBuffer(grDevice, COMPUTE_ATOMIC_COUNTERS_COUNT);
 
+    if (mutableDescriptorsSupported) {
+        VkDescriptorType mutableDescriptorTypes[] = {
+            VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER,
+            VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER,
+            VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
+            VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,
+            VK_DESCRIPTOR_TYPE_SAMPLER,
+            VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+        };
+        VkMutableDescriptorTypeListVALVE descriptorTypeList = {
+            .pDescriptorTypes = mutableDescriptorTypes,
+            .descriptorTypeCount = COUNT_OF(mutableDescriptorTypes),
+        };
+        VkDescriptorBindingFlags bindingFlag = VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT;
+        VkDescriptorSetLayoutBindingFlagsCreateInfo flagsCreateInfo = {
+            .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_BINDING_FLAGS_CREATE_INFO,
+            .pNext = NULL,
+            .bindingCount = 1,
+            .pBindingFlags = &bindingFlag,
+        };
+        VkMutableDescriptorTypeCreateInfoVALVE mutableDescriptorTypeCreateInfo = {
+            .sType = VK_STRUCTURE_TYPE_MUTABLE_DESCRIPTOR_TYPE_CREATE_INFO_VALVE,
+            .pNext = &flagsCreateInfo,
+            .mutableDescriptorTypeListCount = 1,
+            .pMutableDescriptorTypeLists = &descriptorTypeList,
+        };
+        VkDescriptorSetLayoutBinding binding = {
+            // for anything but buffer views and samplers
+            .binding = 0,
+            .descriptorType = VK_DESCRIPTOR_TYPE_MUTABLE_VALVE,
+            .descriptorCount = 1,
+            .stageFlags = VK_SHADER_STAGE_ALL,
+            .pImmutableSamplers = NULL,
+        };
+        VkDescriptorSetLayoutCreateInfo layoutCreateInfo = {
+            .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
+            .pNext = &mutableDescriptorTypeCreateInfo,
+            .bindingCount = 1,
+            .pBindings = &binding,
+            .flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_HOST_ONLY_POOL_BIT_VALVE,
+        };
+        VkDescriptorSetLayoutSupport descriptorSupport = {
+            .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_SUPPORT,
+            .pNext = NULL,
+            .supported = VK_FALSE,
+        };
+        VKD.vkGetDescriptorSetLayoutSupport(grDevice->device, &layoutCreateInfo, &descriptorSupport);
+        grDevice->mutableSamplerDescriptorSupported = descriptorSupport.supported;
+        grDevice->bigMutableDescriptorSetSupported = grDevice->bigDescriptorSetSupported && descriptorSupport.supported &&
+            queriedInlineUniformBlocksProperties.maxPerStageDescriptorUpdateAfterBindInlineUniformBlocks >= BIG_MUTABLE_DESCRIPTOR_SET_SIZE * sizeof(uint64_t) &&
+            queriedVulkan12Properties.maxPerStageDescriptorUpdateAfterBindSamplers >= BIG_MUTABLE_DESCRIPTOR_SET_SIZE &&
+            queriedVulkan12Properties.maxPerStageDescriptorUpdateAfterBindStorageBuffers >= BIG_MUTABLE_DESCRIPTOR_SET_SIZE &&
+            queriedVulkan12Properties.maxPerStageDescriptorUpdateAfterBindSampledImages >= BIG_MUTABLE_DESCRIPTOR_SET_SIZE &&
+            queriedVulkan12Properties.maxPerStageDescriptorUpdateAfterBindStorageImages >= BIG_MUTABLE_DESCRIPTOR_SET_SIZE;
+        if (grDevice->bigMutableDescriptorSetSupported) {
+            grDevice->globalDescriptorSet.descriptorCount = BIG_MUTABLE_DESCRIPTOR_SET_SIZE;
+        }
+    }
     if (bigDescriptorSetSupported) {
         vkRes = grInitializeGlobalDescriptorSet(grDevice);
         if (vkRes != VK_SUCCESS) {

@@ -310,7 +310,9 @@ typedef struct _GrDevice {
     GrGlobalDescriptorSet globalDescriptorSet;
     GrGlobalPipelineLayouts globalPipelineLayouts;
     bool mutableDescriptorsSupported;
+    bool mutableSamplerDescriptorSupported;
     bool bigDescriptorSetSupported;
+    bool bigMutableDescriptorSetSupported;
     bool pushDescriptorSetSupported;
 } GrDevice;
 

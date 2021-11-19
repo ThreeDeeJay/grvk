@@ -165,6 +165,7 @@ typedef struct _VULKAN_DEVICE {
     VULKAN_FN(vkGetImageMemoryRequirements2);
     VULKAN_FN(vkGetImageSparseMemoryRequirements);
     VULKAN_FN(vkGetImageSparseMemoryRequirements2);
+    VULKAN_FN(vkGetDescriptorSetLayoutSupport);
     VULKAN_FN(vkGetImageSubresourceLayout);
     VULKAN_FN(vkGetPipelineCacheData);
     VULKAN_FN(vkGetQueryPoolResults);

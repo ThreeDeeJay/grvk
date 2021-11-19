@@ -57,6 +57,7 @@ IlcRecompiledShader ilcRecompileShader(
 IlcRecompiledShader ilcRecompileShaderForNestedSets(
     const void* code,
     unsigned size,
+    bool useMutableBindings,
     const GrPipelineShaderInfo* shaderInfo);
 
 IlcShader ilcCompileRectangleGeometryShader(

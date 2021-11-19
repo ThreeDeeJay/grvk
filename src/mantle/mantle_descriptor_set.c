@@ -8,7 +8,7 @@ inline static void releaseSlot(
     if (slot->type == SLOT_TYPE_BUFFER) {
         VKD.vkDestroyBufferView(grDevice->device, slot->buffer.bufferView, NULL);
     }
-    if (releaseGlobalSlot && grDevice->bigDescriptorSetSupported) {
+    if (releaseGlobalSlot && grDevice->bigDescriptorSetSupported && !grDevice->bigMutableDescriptorSetSupported) {
         if (slot->type == SLOT_TYPE_BUFFER) {
             queue_enqueue(grDevice->globalDescriptorSet.bufferSlots, (void*)((size_t)slot->slotIndex + 1));
         } else if (slot->type == SLOT_TYPE_SAMPLER) {
@@ -36,11 +36,12 @@ static VkResult createHostDescriptorSetObjects(
         VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,
         VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
         VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
+        VK_DESCRIPTOR_TYPE_SAMPLER,
     };
     VkMutableDescriptorTypeListVALVE descriptorTypeLists[] = {
         {
             .pDescriptorTypes = &mutableDescriptorTypes[2],
-            .descriptorTypeCount = COUNT_OF(mutableDescriptorTypes) - 2,
+            .descriptorTypeCount = COUNT_OF(mutableDescriptorTypes) - 2 - (grDevice->mutableSamplerDescriptorSupported ? 0 : 1),
         },
         {
             .pDescriptorTypes = mutableDescriptorTypes,
@@ -82,19 +83,19 @@ static VkResult createHostDescriptorSetObjects(
     VkDescriptorSetLayoutBindingFlagsCreateInfo flagsCreateInfo = {
         .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_BINDING_FLAGS_CREATE_INFO,
         .pNext = NULL,
-        .bindingCount = COUNT_OF(bindingFlags),
+        .bindingCount = COUNT_OF(bindingFlags) - (grDevice->mutableSamplerDescriptorSupported ? 1 : 0),
         .pBindingFlags = bindingFlags,
     };
     VkMutableDescriptorTypeCreateInfoVALVE mutableDescriptorTypeCreateInfo = {
         .sType = VK_STRUCTURE_TYPE_MUTABLE_DESCRIPTOR_TYPE_CREATE_INFO_VALVE,
         .pNext = &flagsCreateInfo,
-        .mutableDescriptorTypeListCount = COUNT_OF(descriptorTypeLists),
+        .mutableDescriptorTypeListCount = COUNT_OF(descriptorTypeLists) - (grDevice->mutableSamplerDescriptorSupported ? 1 : 0),
         .pMutableDescriptorTypeLists = descriptorTypeLists,
     };
     VkDescriptorSetLayoutCreateInfo layoutCreateInfo = {
         .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
         .pNext = &mutableDescriptorTypeCreateInfo,
-        .bindingCount = COUNT_OF(bindings),
+        .bindingCount = COUNT_OF(bindings) - (grDevice->mutableSamplerDescriptorSupported ? 1 : 0),
         .pBindings = bindings,
         .flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_HOST_ONLY_POOL_BIT_VALVE,
     };
@@ -123,7 +124,7 @@ static VkResult createHostDescriptorSetObjects(
         .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
         .pNext = &mutableDescriptorTypeCreateInfo,
         .maxSets = 1,
-        .poolSizeCount = COUNT_OF(poolSizes),
+        .poolSizeCount = COUNT_OF(poolSizes) - (grDevice->mutableSamplerDescriptorSupported ? 1 : 0),
         .pPoolSizes = poolSizes,
         .flags = VK_DESCRIPTOR_POOL_CREATE_HOST_ONLY_BIT_VALVE,
     };
@@ -148,6 +149,11 @@ void grDestroyDescriptorSet(
     const GrDevice* grDevice = GET_OBJ_DEVICE(grDescriptorSet);
 
     grClearDescriptorSetSlots(grDescriptorSet, 0, grDescriptorSet->slotCount);
+    if (grDevice->bigMutableDescriptorSetSupported) {
+        for (unsigned i = 0; i < grDescriptorSet->slotCount; ++i) {
+            queue_enqueue(grDevice->globalDescriptorSet.bufferSlots, (void*)((size_t)grDescriptorSet->slots[i].slotIndex + 1));
+        }
+    }
     free(grDescriptorSet->slots);
     if (grDescriptorSet->hostDescriptorPool != VK_NULL_HANDLE) {
         VKD.vkDestroyDescriptorPool(grDevice->device, grDescriptorSet->hostDescriptorPool, NULL);
@@ -212,6 +218,19 @@ GR_RESULT GR_STDCALL grCreateDescriptorSet(
 
     GrDescriptorSet* grDescriptorSet = malloc(sizeof(GrDescriptorSet));
     DescriptorSetSlot* innerSlots = calloc(pCreateInfo->slots, sizeof(DescriptorSetSlot));
+    if (innerSlots == NULL || grDescriptorSet == NULL) {
+        res = GR_ERROR_OUT_OF_MEMORY;
+        goto bail;
+    }
+    for (unsigned i = 0; i < pCreateInfo->slots; ++i) {
+        innerSlots[i].slotIndex = (unsigned)queue_dequeue(grDevice->globalDescriptorSet.bufferSlots);
+        if (innerSlots[i].slotIndex == 0 || innerSlots[i].slotIndex > grDevice->globalDescriptorSet.descriptorCount) {
+            LOGE("failed to allocate global descriptor set slot\n");
+            res = GR_ERROR_OUT_OF_MEMORY;
+            goto bail;
+        }
+        innerSlots[i].slotIndex -= 1;
+    }
     *grDescriptorSet = (GrDescriptorSet) {
         .grObj = { GR_OBJ_TYPE_DESCRIPTOR_SET, grDevice },
         .slotCount = pCreateInfo->slots,
@@ -269,7 +288,8 @@ GR_VOID GR_STDCALL grAttachSamplerDescriptors(
     VkWriteDescriptorSet descriptorSetWrite;
 
     const bool mutableDescriptorsSupported = !grDevice->bigDescriptorSetSupported && grDevice->mutableDescriptorsSupported;
-    const bool bigDescriptorSetSupported = grDevice->bigDescriptorSetSupported;
+    const bool bigDescriptorSetSupported = grDevice->bigDescriptorSetSupported && !grDevice->bigMutableDescriptorSetSupported;
+    const bool bigMutableDescriptorSetSupported = grDevice->bigMutableDescriptorSetSupported;
 
     for (unsigned i = 0; i < slotCount; i++) {
         unsigned slotIndex = startSlot + i;
@@ -280,11 +300,15 @@ GR_VOID GR_STDCALL grAttachSamplerDescriptors(
         releaseSlot(grDevice, slot, allocNewSlot);
 
         unsigned bigSlotIndex = 0xFFFFFFFF;
-        if (bigDescriptorSetSupported) {
-            if (allocNewSlot) {
+        if (bigDescriptorSetSupported || bigMutableDescriptorSetSupported) {
+            if (allocNewSlot && !bigMutableDescriptorSetSupported) {
                 bigSlotIndex = (unsigned)queue_dequeue(grDevice->globalDescriptorSet.samplerSlots) - 1;
+                grDescriptorSet->descriptorMemoryPtr[slotIndex] = bigSlotIndex; 
             } else {
                 bigSlotIndex = slot->slotIndex;
+                if (bigMutableDescriptorSetSupported || slot->type == SLOT_TYPE_NESTED) {
+                    grDescriptorSet->descriptorMemoryPtr[slotIndex] = bigSlotIndex;
+                }
             }
         }
 
@@ -300,14 +324,13 @@ GR_VOID GR_STDCALL grAttachSamplerDescriptors(
             },
         };
 
-        if (bigDescriptorSetSupported) {
+        if (bigDescriptorSetSupported || bigMutableDescriptorSetSupported) {
             assert(bigSlotIndex < grDevice->globalDescriptorSet.descriptorCount);
-            grDescriptorSet->descriptorMemoryPtr[slotIndex] = bigSlotIndex;
             descriptorSetWrite = (VkWriteDescriptorSet) {
                 .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
                 .pNext = NULL,
                 .dstSet = grDevice->globalDescriptorSet.descriptorTable,
-                .dstBinding = BIG_DESCRIPTOR_SAMPLER_ID,
+                .dstBinding = bigMutableDescriptorSetSupported ? BIG_MUTABLE_DESCRIPTOR_BINDING_ID : BIG_DESCRIPTOR_SAMPLER_ID,
                 .dstArrayElement = bigSlotIndex,
                 .descriptorCount = 1,
                 .descriptorType = VK_DESCRIPTOR_TYPE_SAMPLER,
@@ -322,7 +345,7 @@ GR_VOID GR_STDCALL grAttachSamplerDescriptors(
                 .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
                 .pNext = NULL,
                 .dstSet = grDescriptorSet->hostDescriptorSet,
-                .dstBinding = MUTABLE_DESCRIPTOR_SAMPLER_BINDING_ID,
+                .dstBinding = grDevice->mutableSamplerDescriptorSupported ? MUTABLE_DESCRIPTOR_BASE_BINDING_ID : MUTABLE_DESCRIPTOR_SAMPLER_BINDING_ID,
                 .dstArrayElement = slotIndex,
                 .descriptorCount = 1,
                 .descriptorType = VK_DESCRIPTOR_TYPE_SAMPLER,
@@ -348,7 +371,8 @@ GR_VOID GR_STDCALL grAttachImageViewDescriptors(
     VkWriteDescriptorSet descriptorSetWrites[2];
 
     const bool mutableDescriptorsSupported = !grDevice->bigDescriptorSetSupported && grDevice->mutableDescriptorsSupported;
-    const bool bigDescriptorSetSupported = grDevice->bigDescriptorSetSupported;
+    const bool bigDescriptorSetSupported = grDevice->bigDescriptorSetSupported && !grDevice->bigMutableDescriptorSetSupported;
+    const bool bigMutableDescriptorSetSupported = grDevice->bigMutableDescriptorSetSupported;
 
     for (unsigned i = 0; i < slotCount; i++) {
         unsigned slotIndex = startSlot + i;
@@ -361,11 +385,15 @@ GR_VOID GR_STDCALL grAttachImageViewDescriptors(
         releaseSlot(grDevice, slot, allocNewSlot);
 
         unsigned bigSlotIndex = 0xFFFFFFFF;
-        if (bigDescriptorSetSupported) {
-            if (allocNewSlot) {
+        if (bigDescriptorSetSupported || bigMutableDescriptorSetSupported) {
+            if (allocNewSlot && !bigMutableDescriptorSetSupported) {
                 bigSlotIndex = (unsigned)queue_dequeue(grDevice->globalDescriptorSet.imageSlots) - 1;
+                grDescriptorSet->descriptorMemoryPtr[slotIndex] = bigSlotIndex;
             } else {
                 bigSlotIndex = slot->slotIndex;
+                if (bigMutableDescriptorSetSupported || slot->type == SLOT_TYPE_NESTED) {
+                    grDescriptorSet->descriptorMemoryPtr[slotIndex] = bigSlotIndex;
+                }
             }
         }
         *slot = (DescriptorSetSlot) {
@@ -381,7 +409,6 @@ GR_VOID GR_STDCALL grAttachImageViewDescriptors(
         };
         if (bigDescriptorSetSupported) {
             assert(bigSlotIndex < grDevice->globalDescriptorSet.descriptorCount);
-            grDescriptorSet->descriptorMemoryPtr[slotIndex] = bigSlotIndex;
             unsigned writeCount = 0;
             descriptorSetWrites[writeCount++] = (VkWriteDescriptorSet) {
                 .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
@@ -426,6 +453,25 @@ GR_VOID GR_STDCALL grAttachImageViewDescriptors(
             };
             VKD.vkUpdateDescriptorSets(grDevice->device, 1, descriptorSetWrites, 0, NULL);
         }
+        if (bigMutableDescriptorSetSupported) {
+            if (bigSlotIndex >= grDevice->globalDescriptorSet.descriptorCount) {
+                LOGE("index overflow %d %d\n", bigSlotIndex, grDevice->globalDescriptorSet.descriptorCount);
+                assert(false);
+            }
+            descriptorSetWrites[0] = (VkWriteDescriptorSet) {
+                .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+                .pNext = NULL,
+                .dstSet = grDevice->globalDescriptorSet.descriptorTable,
+                .dstBinding = BIG_MUTABLE_DESCRIPTOR_BINDING_ID,
+                .dstArrayElement = bigSlotIndex,
+                .descriptorCount = 1,
+                .descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,
+                .pImageInfo = &slot->image.imageInfo,
+                .pBufferInfo = NULL,
+                .pTexelBufferView = NULL,
+            };
+            VKD.vkUpdateDescriptorSets(grDevice->device, 1, descriptorSetWrites, 0, NULL);
+        }
     }
 }
 
@@ -444,7 +490,8 @@ GR_VOID GR_STDCALL grAttachMemoryViewDescriptors(
     VkWriteDescriptorSetInlineUniformBlockEXT strideWrite;
 
     const bool mutableDescriptorsSupported = !grDevice->bigDescriptorSetSupported && grDevice->mutableDescriptorsSupported;
-    const bool bigDescriptorSetSupported = grDevice->bigDescriptorSetSupported;
+    const bool bigDescriptorSetSupported = grDevice->bigDescriptorSetSupported && !grDevice->bigMutableDescriptorSetSupported;
+    const bool bigMutableDescriptorSetSupported = grDevice->bigMutableDescriptorSetSupported;
 
     for (unsigned i = 0; i < slotCount; i++) {
         unsigned slotIndex = startSlot + i;
@@ -480,11 +527,15 @@ GR_VOID GR_STDCALL grAttachMemoryViewDescriptors(
         releaseSlot(grDevice, slot, allocNewSlot);
 
         unsigned bigSlotIndex = 0xFFFFFFFF;
-        if (bigDescriptorSetSupported) {
-            if (allocNewSlot) {
+        if (bigDescriptorSetSupported || bigMutableDescriptorSetSupported) {
+            if (allocNewSlot && !bigMutableDescriptorSetSupported) {
                 bigSlotIndex = (unsigned)queue_dequeue(grDevice->globalDescriptorSet.bufferSlots) - 1;
+                grDescriptorSet->descriptorMemoryPtr[slotIndex] = bigSlotIndex;
             } else {
                 bigSlotIndex = slot->slotIndex;
+                if (bigMutableDescriptorSetSupported || slot->type == SLOT_TYPE_NESTED) {
+                    grDescriptorSet->descriptorMemoryPtr[slotIndex] = bigSlotIndex;
+                }
             }
         }
 
@@ -532,9 +583,61 @@ GR_VOID GR_STDCALL grAttachMemoryViewDescriptors(
             }
             VKD.vkUpdateDescriptorSets(grDevice->device, mutableWriteCount, descriptorSetWrites, 0, NULL);
         }
+        if (bigMutableDescriptorSetSupported) {
+            if (bigSlotIndex >= grDevice->globalDescriptorSet.descriptorCount) {
+                LOGW("index overflow %d %d\n", bigSlotIndex, grDevice->globalDescriptorSet.descriptorCount);
+                assert(false);
+            }
+
+            if (vkBufferView != VK_NULL_HANDLE) {
+                descriptorSetWrites[0] = (VkWriteDescriptorSet) {
+                    .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+                    .pNext = NULL,
+                    .dstSet = grDevice->globalDescriptorSet.descriptorTable,
+                    .dstBinding = BIG_MUTABLE_DESCRIPTOR_BINDING_ID,
+                    .dstArrayElement = bigSlotIndex,
+                    .descriptorCount = 1,
+                    .descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER,
+                    .pImageInfo = NULL,
+                    .pBufferInfo = NULL,
+                    .pTexelBufferView = &slot->buffer.bufferView,
+                };
+            } else {
+                descriptorSetWrites[0] = (VkWriteDescriptorSet) {
+                    .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+                    .pNext = NULL,
+                    .dstSet = grDevice->globalDescriptorSet.descriptorTable,
+                    .dstBinding = BIG_MUTABLE_DESCRIPTOR_BINDING_ID,
+                    .dstArrayElement = bigSlotIndex,
+                    .descriptorCount = 1,
+                    .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+                    .pImageInfo = NULL,
+                    .pBufferInfo = &slot->buffer.bufferInfo,
+                    .pTexelBufferView = NULL,
+                };
+            }
+            strideWrite = (VkWriteDescriptorSetInlineUniformBlockEXT) {
+                .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_INLINE_UNIFORM_BLOCK_EXT,
+                .pNext = NULL,
+                .dataSize = sizeof(uint32_t),
+                .pData = &info->stride,
+            };
+            descriptorSetWrites[1] = (VkWriteDescriptorSet) {
+                .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+                .pNext = &strideWrite,
+                .dstSet = grDevice->globalDescriptorSet.descriptorTable,
+                .dstBinding = BIG_MUTABLE_DESCRIPTOR_BUFFER_STRIDE_ID,
+                .dstArrayElement = bigSlotIndex * sizeof(uint32_t),
+                .descriptorCount = sizeof(uint32_t),
+                .descriptorType = VK_DESCRIPTOR_TYPE_INLINE_UNIFORM_BLOCK_EXT,
+                .pImageInfo = NULL,
+                .pBufferInfo = NULL,
+                .pTexelBufferView = NULL,
+            };
+            VKD.vkUpdateDescriptorSets(grDevice->device, 2, descriptorSetWrites, 0, NULL);
+        }
         if (bigDescriptorSetSupported) {
             assert(bigSlotIndex < grDevice->globalDescriptorSet.descriptorCount);
-            grDescriptorSet->descriptorMemoryPtr[slotIndex] = bigSlotIndex;
             unsigned bigDescriptorWriteCount = 0;
             if (vkBufferView != VK_NULL_HANDLE) {
                 descriptorSetWrites[bigDescriptorWriteCount++] = (VkWriteDescriptorSet) {
@@ -618,6 +721,7 @@ GR_VOID GR_STDCALL grAttachNestedDescriptors(
         if (bigDescriptorSetSupported) {
             grDescriptorSet->descriptorMemoryPtr[slotIndex] = ((GrDescriptorSet*)info->descriptorSet)->descriptorSetAddress + (VkDeviceAddress)(info->slotOffset * sizeof(uint64_t));
         }
+        // preserve the slot
         unsigned bigSlotIndex = slot->slotIndex;
         *slot = (DescriptorSetSlot) {
             .type = SLOT_TYPE_NESTED,
@@ -643,6 +747,10 @@ GR_VOID GR_STDCALL grClearDescriptorSetSlots(
         DescriptorSetSlot* slot = &grDescriptorSet->slots[startSlot + i];
 
         releaseSlot(grDevice, slot, true);
+
+        if (grDevice->bigMutableDescriptorSetSupported && slot->type == SLOT_TYPE_NESTED) {
+            grDescriptorSet->descriptorMemoryPtr[startSlot + i] = slot->slotIndex;
+        }
 
         slot->type = SLOT_TYPE_NONE;
     }
@@ -703,6 +811,51 @@ VkResult grInitializeGlobalDescriptorSet(
             .pImmutableSamplers = NULL,
         }
     };
+    VkDescriptorSetLayoutBinding mutableBindings[] = {
+        {
+            // for anything but buffer views and samplers
+            .binding = BIG_MUTABLE_DESCRIPTOR_BINDING_ID,
+            .descriptorType = VK_DESCRIPTOR_TYPE_MUTABLE_VALVE,
+            .descriptorCount = slotCount,
+            .stageFlags = VK_SHADER_STAGE_ALL,
+            .pImmutableSamplers = NULL,
+        },{
+            .binding = BIG_MUTABLE_DESCRIPTOR_BUFFER_STRIDE_ID,
+            .descriptorType = VK_DESCRIPTOR_TYPE_INLINE_UNIFORM_BLOCK_EXT,
+            .descriptorCount = slotCount * sizeof(uint32_t),
+            .stageFlags = VK_SHADER_STAGE_ALL,
+            .pImmutableSamplers = NULL,
+        }
+    };
+    VkDescriptorType mutableDescriptorTypes[] = {
+        VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER,
+        VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER,
+        VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
+        VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,
+        VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+        VK_DESCRIPTOR_TYPE_SAMPLER,
+    };
+    VkMutableDescriptorTypeListVALVE descriptorTypeLists[] = {
+        {
+            .pDescriptorTypes = mutableDescriptorTypes,
+            .descriptorTypeCount = COUNT_OF(mutableDescriptorTypes),
+        },
+        {
+            .pDescriptorTypes = NULL,
+            .descriptorTypeCount = 0,
+        },
+        {
+            .pDescriptorTypes = NULL,
+            .descriptorTypeCount = 0,
+        },
+    };
+    VkMutableDescriptorTypeCreateInfoVALVE mutableDescriptorTypeCreateInfo = {
+        .sType = VK_STRUCTURE_TYPE_MUTABLE_DESCRIPTOR_TYPE_CREATE_INFO_VALVE,
+        .pNext = NULL,
+        .mutableDescriptorTypeListCount = COUNT_OF(descriptorTypeLists) - 1,// use only 2, 3 will be used for pool
+        .pMutableDescriptorTypeLists = descriptorTypeLists,
+    };
+
     VkDescriptorBindingFlags bindingFlags[] = {
         VK_DESCRIPTOR_BINDING_UPDATE_AFTER_BIND_BIT | VK_DESCRIPTOR_BINDING_UPDATE_UNUSED_WHILE_PENDING_BIT | VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT,
         VK_DESCRIPTOR_BINDING_UPDATE_AFTER_BIND_BIT | VK_DESCRIPTOR_BINDING_UPDATE_UNUSED_WHILE_PENDING_BIT | VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT,
@@ -714,15 +867,15 @@ VkResult grInitializeGlobalDescriptorSet(
     };
     VkDescriptorSetLayoutBindingFlagsCreateInfo flagsCreateInfo = {
         .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_BINDING_FLAGS_CREATE_INFO,
-        .pNext = NULL,
-        .bindingCount = COUNT_OF(bindingFlags),
+        .pNext = grDevice->bigMutableDescriptorSetSupported ? &mutableDescriptorTypeCreateInfo : NULL,
+        .bindingCount = grDevice->bigMutableDescriptorSetSupported ? COUNT_OF(mutableBindings) : COUNT_OF(bindingFlags),
         .pBindingFlags = bindingFlags,
     };
     VkDescriptorSetLayoutCreateInfo layoutCreateInfo = {
         .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
         .pNext = &flagsCreateInfo,
-        .bindingCount = COUNT_OF(bindings),
-        .pBindings = bindings,
+        .bindingCount = grDevice->bigMutableDescriptorSetSupported ? COUNT_OF(mutableBindings) : COUNT_OF(bindings),
+        .pBindings = grDevice->bigMutableDescriptorSetSupported ? mutableBindings : bindings,
         .flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_UPDATE_AFTER_BIND_POOL_BIT,
     };
     VkResult vkRes = VKD.vkCreateDescriptorSetLayout(grDevice->device, &layoutCreateInfo, NULL, &grDevice->globalDescriptorSet.descriptorTableLayout);
@@ -814,17 +967,32 @@ VkResult grInitializeGlobalDescriptorSet(
             .descriptorCount = slotCount,
         }
     };
+    VkDescriptorPoolSize mutablePoolSizes[] = {
+        {
+            .type = VK_DESCRIPTOR_TYPE_MUTABLE_VALVE,
+            .descriptorCount = slotCount,
+        },
+        {
+            .type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+            .descriptorCount = 2,// 2 for two different queues
+        },
+        {
+            .type = VK_DESCRIPTOR_TYPE_INLINE_UNIFORM_BLOCK_EXT,
+            .descriptorCount = slotCount * sizeof(uint32_t),
+        },
+    };
+    mutableDescriptorTypeCreateInfo.mutableDescriptorTypeListCount = COUNT_OF(descriptorTypeLists);
     VkDescriptorPoolInlineUniformBlockCreateInfoEXT descriptorPoolInlineUniformBlockCreateInfo = {
         .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_INLINE_UNIFORM_BLOCK_CREATE_INFO_EXT,
-        .pNext = NULL,
+        .pNext = grDevice->bigMutableDescriptorSetSupported ? &mutableDescriptorTypeCreateInfo : NULL,
         .maxInlineUniformBlockBindings = 1,
     };
     VkDescriptorPoolCreateInfo poolCreateInfo = {
         .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
         .pNext = &descriptorPoolInlineUniformBlockCreateInfo,
         .maxSets = 3,
-        .poolSizeCount = COUNT_OF(poolSizes),
-        .pPoolSizes = poolSizes,
+        .poolSizeCount = grDevice->bigMutableDescriptorSetSupported ? COUNT_OF(mutablePoolSizes) : COUNT_OF(poolSizes),
+        .pPoolSizes = grDevice->bigMutableDescriptorSetSupported ? mutablePoolSizes : poolSizes,
         .flags = VK_DESCRIPTOR_POOL_CREATE_UPDATE_AFTER_BIND_BIT,
     };
     vkRes = VKD.vkCreateDescriptorPool(grDevice->device, &poolCreateInfo, NULL, &grDevice->globalDescriptorSet.descriptorPool);

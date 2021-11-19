@@ -313,7 +313,7 @@ GR_RESULT GR_STDCALL grBindObjectMemory(
         case GR_OBJ_TYPE_DESCRIPTOR_SET:
             GrDescriptorSet* grDescriptorSet = (GrDescriptorSet*)grObject;
             GrDevice* grDevice = GET_OBJ_DEVICE(grObject);
-            if (grDevice->bigDescriptorSetSupported && grDescriptorSet->descriptorIndexBuffer != VK_NULL_HANDLE) {
+            if ((grDevice->bigDescriptorSetSupported || grDevice->bigMutableDescriptorSetSupported) && grDescriptorSet->descriptorIndexBuffer != VK_NULL_HANDLE) {
                 if ((grDevice->memoryProperties.memoryTypes[grGpuMemory->selectedMemoryTypeIndex].propertyFlags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) == 0) {
                     LOGT("using non-device_local memory for descriptor sets, expect perf issues\n");
                 }
@@ -327,6 +327,12 @@ GR_RESULT GR_STDCALL grBindObjectMemory(
                     };
                     grDescriptorSet->descriptorSetAddress = VKD.vkGetBufferDeviceAddress(grDevice->device, &bufferDeviceAddressInfo);
                     grDescriptorSet->descriptorMemoryPtr = (uint64_t*)(grGpuMemory->contextMappedPtr + offset);
+                    // assign slots
+                    if (grDevice->bigMutableDescriptorSetSupported) {
+                        for (unsigned i = 0; i < grDescriptorSet->slotCount; ++i) {
+                            grDescriptorSet->descriptorMemoryPtr[i] = grDescriptorSet->slots[i].slotIndex;
+                        }
+                    }
                 }
             }
             break;

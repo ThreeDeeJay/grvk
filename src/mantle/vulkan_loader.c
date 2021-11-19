@@ -183,6 +183,7 @@ void vulkanLoaderDeviceInit(
     LOAD_VULKAN_DEV_FN(vkd, device, vkGetImageMemoryRequirements2);
     LOAD_VULKAN_DEV_FN(vkd, device, vkGetImageSparseMemoryRequirements);
     LOAD_VULKAN_DEV_FN(vkd, device, vkGetImageSparseMemoryRequirements2);
+    LOAD_VULKAN_DEV_FN(vkd, device, vkGetDescriptorSetLayoutSupport);
     LOAD_VULKAN_DEV_FN(vkd, device, vkGetImageSubresourceLayout);
     LOAD_VULKAN_DEV_FN(vkd, device, vkGetPipelineCacheData);
     LOAD_VULKAN_DEV_FN(vkd, device, vkGetQueryPoolResults);

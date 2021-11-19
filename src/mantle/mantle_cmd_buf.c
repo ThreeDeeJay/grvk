@@ -561,7 +561,8 @@ static void copyDescriptorSetSlot(
             assert(false);
         }
 
-        descriptorCopy.srcBinding = MUTABLE_DESCRIPTOR_SAMPLER_BINDING_ID;
+        descriptorCopy.srcBinding = grDevice->mutableSamplerDescriptorSupported ?
+            MUTABLE_DESCRIPTOR_BASE_BINDING_ID : MUTABLE_DESCRIPTOR_SAMPLER_BINDING_ID;
     } else if (descriptorSlotInfo->descriptorType == VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE ||
                descriptorSlotInfo->descriptorType == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE) {
         if (slot->type != SLOT_TYPE_IMAGE) {

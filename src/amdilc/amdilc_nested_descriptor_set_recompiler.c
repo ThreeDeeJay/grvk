@@ -14,6 +14,7 @@ typedef struct {
 
 typedef struct {
     IlcSpvModule* module;
+    bool useMutableBindings;
     unsigned resourceArrayLength;
     IlcSpvId entryPointId;
     SpvExecutionModel execModel;
@@ -146,31 +147,35 @@ static void putBindingDecoration(
 {
     IlcSpvWord bindingIndex;
     IlcSpvWord descriptorSetIndex = 0;
-    switch (slotInfo->descriptorType) {
-    case VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC:
-        LOGW("unhandled dynamic ssbo descriptor type\n");
-    case VK_DESCRIPTOR_TYPE_STORAGE_BUFFER:
-        bindingIndex = BIG_DESCRIPTOR_STORAGE_BUFFER_ID;
-        break;
-    case VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER:
-        bindingIndex = BIG_DESCRIPTOR_UNIFORM_BUFFER_VIEW_ID;
-        break;
-    case VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER:
-        bindingIndex = BIG_DESCRIPTOR_STORAGE_BUFFER_VIEW_ID;
-        break;
-    case VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE:
-        bindingIndex = BIG_DESCRIPTOR_SAMPLED_IMAGE_ID;
-        break;
-    case VK_DESCRIPTOR_TYPE_STORAGE_IMAGE:
-        bindingIndex = BIG_DESCRIPTOR_STORAGE_IMAGE_ID;
-        break;
-    case VK_DESCRIPTOR_TYPE_SAMPLER:
-        bindingIndex = BIG_DESCRIPTOR_SAMPLER_ID;
-        break;
-    default:
-        LOGE("unhandled descriptor type %d\n", slotInfo->descriptorType);
-        assert(false);
-        break;
+    if (recompiler->useMutableBindings) {
+        bindingIndex = BIG_MUTABLE_DESCRIPTOR_BINDING_ID;
+    } else {
+        switch (slotInfo->descriptorType) {
+        case VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC:
+            LOGW("unhandled dynamic ssbo descriptor type\n");
+        case VK_DESCRIPTOR_TYPE_STORAGE_BUFFER:
+            bindingIndex = BIG_DESCRIPTOR_STORAGE_BUFFER_ID;
+            break;
+        case VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER:
+            bindingIndex = BIG_DESCRIPTOR_UNIFORM_BUFFER_VIEW_ID;
+            break;
+        case VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER:
+            bindingIndex = BIG_DESCRIPTOR_STORAGE_BUFFER_VIEW_ID;
+            break;
+        case VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE:
+            bindingIndex = BIG_DESCRIPTOR_SAMPLED_IMAGE_ID;
+            break;
+        case VK_DESCRIPTOR_TYPE_STORAGE_IMAGE:
+            bindingIndex = BIG_DESCRIPTOR_STORAGE_IMAGE_ID;
+            break;
+        case VK_DESCRIPTOR_TYPE_SAMPLER:
+            bindingIndex = BIG_DESCRIPTOR_SAMPLER_ID;
+            break;
+        default:
+            LOGE("unhandled descriptor type %d\n", slotInfo->descriptorType);
+            assert(false);
+            break;
+        }
     }
     ilcSpvPutDecoration(recompiler->module, resourceVarId, SpvDecorationBinding, 1, &bindingIndex);
     ilcSpvPutDecoration(recompiler->module, resourceVarId, SpvDecorationDescriptorSet, 1, &descriptorSetIndex);
@@ -239,7 +244,7 @@ static void initializeStrideIndices(
     IlcSpvId resourcePtrTypeId = ilcSpvPutPointerType(recompiler->module, SpvStorageClassUniform, structTypeId);
     ilcSpvPutVariableWithResult(recompiler->module, resourcePtrTypeId, recompiler->strideArray.strideResourceId, SpvStorageClassUniform);
 
-    IlcSpvWord bindingIndex = BIG_DESCRIPTOR_BUFFER_STRIDE_ID;
+    IlcSpvWord bindingIndex = recompiler->useMutableBindings ? BIG_MUTABLE_DESCRIPTOR_BUFFER_STRIDE_ID : BIG_DESCRIPTOR_BUFFER_STRIDE_ID;
     IlcSpvWord descriptorSetIndex = 0;
     ilcSpvPutDecoration(recompiler->module, recompiler->strideArray.strideResourceId, SpvDecorationBinding, 1, &bindingIndex);
     ilcSpvPutDecoration(recompiler->module, recompiler->strideArray.strideResourceId, SpvDecorationDescriptorSet, 1, &descriptorSetIndex);
@@ -296,6 +301,7 @@ void ilcCreateStaticResource(
 IlcRecompiledShader ilcRecompileKernelNestedSets(
     const IlcSpvWord* spirvWords,
     unsigned wordCount,
+    bool useMutableBindings,
     const GrPipelineShaderInfo* shaderInfo)
 {
     IlcSpvModule module;
@@ -308,7 +314,8 @@ IlcRecompiledShader ilcRecompileKernelNestedSets(
 
     IlcRecompiler recompiler = (IlcRecompiler) {
         .module = &module,
-        .resourceArrayLength = BIG_DESCRIPTOR_SET_SIZE,
+        .useMutableBindings = useMutableBindings,
+        .resourceArrayLength = useMutableBindings ? BIG_MUTABLE_DESCRIPTOR_SET_SIZE : BIG_DESCRIPTOR_SET_SIZE,
         .entryPointId = 0,
         .execModel = 0,
         .entryPointName = NULL,

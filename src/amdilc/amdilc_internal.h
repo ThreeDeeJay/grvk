@@ -100,6 +100,7 @@ IlcRecompiledShader ilcRecompileKernel(
 IlcRecompiledShader ilcRecompileKernelNestedSets(
     const uint32_t* spirvWords,
     unsigned wordCount,
+    bool useMutableBindings,
     const GrPipelineShaderInfo* shaderInfo);
 
 #endif // AMDILC_INTERNAL_H_

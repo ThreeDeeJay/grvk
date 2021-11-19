@@ -178,7 +178,8 @@ IlcRecompiledShader ilcRecompileShader(
 IlcRecompiledShader ilcRecompileShaderForNestedSets(
     const void* code,
     unsigned size,
+    bool useMutableBindings,
     const GrPipelineShaderInfo* shaderInfo)
 {
-    return ilcRecompileKernelNestedSets(code, size / sizeof(uint32_t), shaderInfo);
+    return ilcRecompileKernelNestedSets(code, size / sizeof(uint32_t), useMutableBindings, shaderInfo);
 }
