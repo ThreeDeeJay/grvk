@@ -142,13 +142,15 @@ GR_RESULT GR_STDCALL grGetDeviceQueue(
     GrDevice* grDevice = (GrDevice*)device;
     VkQueue vkQueue = VK_NULL_HANDLE;
 
-    unsigned queueFamilyIndex = grDeviceGetQueueFamilyIndex(grDevice, queueType);
-    if (queueFamilyIndex == INVALID_QUEUE_INDEX) {
-        LOGE("invalid index %d for queue type %d\n", queueFamilyIndex, queueType);
-        return GR_ERROR_INVALID_QUEUE_TYPE;
+    unsigned queueFamilyIndex;
+    unsigned queueOffset;
+    GR_RESULT res = grDeviceGetQueueFamilyIndex(grDevice, queueType, &queueFamilyIndex, &queueOffset);
+    if (res != GR_SUCCESS) {
+        LOGE("failed to query queue info\n");
+        return res;
     }
-
-    VKD.vkGetDeviceQueue(grDevice->device, queueFamilyIndex, queueId, &vkQueue);
+    // TODO: check for queue index overflow
+    VKD.vkGetDeviceQueue(grDevice->device, queueFamilyIndex, queueId + queueOffset, &vkQueue);
 
     // FIXME technically, this object should be created in advance so it doesn't get duplicated
     // when the application requests it multiple times

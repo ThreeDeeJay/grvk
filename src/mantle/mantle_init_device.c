@@ -1,5 +1,6 @@
 #include <stdio.h>
 #include "mantle_internal.h"
+#include <intrin.h>
 
 #define NVIDIA_VENDOR_ID 0x10de
 
@@ -91,38 +92,46 @@ static uint32_t getVirtualDescriptorSetBufferMemoryTypes(const VkPhysicalDeviceM
 
 // Exported functions
 
-unsigned grDeviceGetQueueFamilyIndex(
+GR_RESULT grDeviceGetQueueFamilyIndex(
     const GrDevice* grDevice,
-    GR_QUEUE_TYPE queueType)
+    GR_QUEUE_TYPE queueType,
+    unsigned *pQueueFamilyIndex,
+    unsigned *pQueueIndex)
 {
     switch (queueType) {
     case GR_QUEUE_UNIVERSAL:
-        return grDevice->universalQueueFamilyIndex;
-    case GR_QUEUE_COMPUTE:
-        // Fall back to universal queue if not available
-        if (grDevice->computeQueueFamilyIndex != INVALID_QUEUE_INDEX) {
-            return grDevice->computeQueueFamilyIndex;
-        } else {
-            return grDevice->universalQueueFamilyIndex;
+        if (pQueueFamilyIndex != NULL) {
+            *pQueueFamilyIndex = grDevice->universalQueueFamilyIndex;
         }
+        if (pQueueIndex != NULL) {
+            *pQueueIndex = 0;
+        }
+        return GR_SUCCESS;
+    case GR_QUEUE_COMPUTE:
+        if (pQueueFamilyIndex != NULL) {
+            *pQueueFamilyIndex = grDevice->computeQueueFamilyIndex;
+        }
+        if (pQueueIndex != NULL) {
+            *pQueueIndex = grDevice->computeQueueOffset;
+        }
+        return GR_SUCCESS;
     }
 
     switch ((GR_EXT_QUEUE_TYPE)queueType) {
     case GR_EXT_QUEUE_DMA:
-        // Fall back to compute or universal queue if not available
-        if (grDevice->dmaQueueFamilyIndex != INVALID_QUEUE_INDEX) {
-            return grDevice->dmaQueueFamilyIndex;
-        } else if (grDevice->computeQueueFamilyIndex != INVALID_QUEUE_INDEX) {
-            return grDevice->computeQueueFamilyIndex;
-        } else {
-            return grDevice->universalQueueFamilyIndex;
+        if (pQueueFamilyIndex != NULL) {
+            *pQueueFamilyIndex = grDevice->dmaQueueFamilyIndex;
         }
+        if (pQueueIndex != NULL) {
+            *pQueueIndex = grDevice->dmaQueueOffset;
+        }
+        return GR_SUCCESS;
     case GR_EXT_QUEUE_TIMER:
         break; // TODO implement
     }
 
     LOGE("invalid queue type %d\n", queueType);
-    return INVALID_QUEUE_INDEX;
+    return GR_ERROR_INVALID_QUEUE_TYPE;
 }
 
 CRITICAL_SECTION* grDeviceGetQueueMutex(
@@ -134,22 +143,22 @@ CRITICAL_SECTION* grDeviceGetQueueMutex(
         return &grDevice->universalQueueMutex;
     case GR_QUEUE_COMPUTE:
         // Fall back to universal queue if not available
-        if (grDevice->computeQueueFamilyIndex != INVALID_QUEUE_INDEX) {
-            return &grDevice->computeQueueMutex;
-        } else {
+        if (grDevice->computeQueueFamilyIndex == grDevice->universalQueueFamilyIndex && grDevice->computeQueueOffset == 0) {
             return &grDevice->universalQueueMutex;
+        } else {
+            return &grDevice->computeQueueMutex;
         }
     }
 
     switch ((GR_EXT_QUEUE_TYPE)queueType) {
     case GR_EXT_QUEUE_DMA:
         // Fall back to universal or compute queue if not available
-        if (grDevice->dmaQueueFamilyIndex != INVALID_QUEUE_INDEX) {
-            return &grDevice->dmaQueueMutex;
-        } else if (grDevice->computeQueueFamilyIndex != INVALID_QUEUE_INDEX) {
+        if (grDevice->universalQueueFamilyIndex == grDevice->dmaQueueFamilyIndex && grDevice->dmaQueueOffset == 0) {
+            return &grDevice->universalQueueMutex;
+        } else if (grDevice->computeQueueFamilyIndex == grDevice->dmaQueueFamilyIndex && grDevice->computeQueueOffset == grDevice->dmaQueueOffset) {
             return &grDevice->computeQueueMutex;
         } else {
-            return &grDevice->universalQueueMutex;
+            return &grDevice->dmaQueueMutex;
         }
     case GR_EXT_QUEUE_TIMER:
         break; // TODO implement
@@ -442,11 +451,10 @@ GR_RESULT GR_STDCALL grCreateDevice(
     VULKAN_DEVICE vkd;
     VkDevice vkDevice = VK_NULL_HANDLE;
     unsigned universalQueueFamilyIndex = INVALID_QUEUE_INDEX;
-    unsigned universalQueueCount = 0;
     unsigned computeQueueFamilyIndex = INVALID_QUEUE_INDEX;
-    unsigned computeQueueCount = 0;
+    unsigned computeQueueOffset = 0;
     unsigned dmaQueueFamilyIndex = INVALID_QUEUE_INDEX;
-    unsigned dmaQueueCount = 0;
+    unsigned dmaQueueOffset = 0;
     uint32_t driverVersion;
 
     const VkPhysicalDeviceProperties* props = &grPhysicalGpu->physicalDeviceProps;
@@ -483,77 +491,91 @@ GR_RESULT GR_STDCALL grCreateDevice(
     for (int i = 0; i < vkQueueFamilyPropertyCount; i++) {
         const VkQueueFamilyProperties* queueFamilyProperty = &queueFamilyProperties[i];
 
-        if ((queueFamilyProperty->queueFlags & (VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT)) ==
+        if (universalQueueFamilyIndex == INVALID_QUEUE_INDEX &&
+            (queueFamilyProperty->queueFlags & (VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT)) ==
             (VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT)) {
             universalQueueFamilyIndex = i;
-            universalQueueCount = queueFamilyProperty->queueCount;
-        } else if (queueFamilyProperty->queueFlags & VK_QUEUE_COMPUTE_BIT) {
+        }
+        if (queueFamilyProperty->queueFlags & VK_QUEUE_COMPUTE_BIT &&
+            (computeQueueFamilyIndex == INVALID_QUEUE_INDEX || __popcnt(queueFamilyProperty->queueFlags) < __popcnt(queueFamilyProperties[computeQueueFamilyIndex].queueFlags))) {
             computeQueueFamilyIndex = i;
-            computeQueueCount = queueFamilyProperty->queueCount;
-        } else if (queueFamilyProperty->queueFlags & VK_QUEUE_TRANSFER_BIT) {
+        }
+        if (queueFamilyProperty->queueFlags & VK_QUEUE_TRANSFER_BIT &&
+            (dmaQueueFamilyIndex == INVALID_QUEUE_INDEX || __popcnt(queueFamilyProperty->queueFlags) < __popcnt(queueFamilyProperties[dmaQueueFamilyIndex].queueFlags))) {
             dmaQueueFamilyIndex = i;
-            dmaQueueCount = queueFamilyProperty->queueCount;
         }
     }
 
     unsigned queueCreateInfoCount = 0;
-    VkDeviceQueueCreateInfo* queueCreateInfos =
-        malloc(sizeof(VkDeviceQueueCreateInfo) * pCreateInfo->queueRecordCount);
-    for (int i = 0; i < pCreateInfo->queueRecordCount; i++) {
-        const GR_DEVICE_QUEUE_CREATE_INFO* requestedQueue = &pCreateInfo->pRequestedQueues[i];
-
-        float* queuePriorities = malloc(sizeof(float) * requestedQueue->queueCount);
-
-        for (int j = 0; j < requestedQueue->queueCount; j++) {
-            queuePriorities[j] = 1.0f; // Max priority
-        }
-
-        unsigned requestedQueueFamilyIndex = INVALID_QUEUE_INDEX;
-        switch (requestedQueue->queueType) {
-        case GR_QUEUE_UNIVERSAL:
-            if (requestedQueue->queueCount <= universalQueueCount) {
-                requestedQueueFamilyIndex = universalQueueFamilyIndex;
+    VkDeviceQueueCreateInfo queueCreateInfos[4] = {};
+    for (unsigned i = 0; i < vkQueueFamilyPropertyCount; ++i) {
+        unsigned queueCount = 0;
+        if (universalQueueFamilyIndex == i) {
+            const GR_DEVICE_QUEUE_CREATE_INFO* universalQueueInfo = NULL;
+            for (int j = 0; j < pCreateInfo->queueRecordCount; j++) {
+                const GR_DEVICE_QUEUE_CREATE_INFO* requestedQueue = &pCreateInfo->pRequestedQueues[j];
+                if (requestedQueue->queueType == GR_QUEUE_UNIVERSAL) {
+                    universalQueueInfo = requestedQueue;
+                    break;
+                }
             }
-            break;
-        case GR_QUEUE_COMPUTE:
-            if (requestedQueue->queueCount <= computeQueueCount) {
-                requestedQueueFamilyIndex = computeQueueFamilyIndex;
-            }
-            break;
-        case GR_EXT_QUEUE_DMA:
-            if (requestedQueue->queueCount <= dmaQueueCount) {
-                requestedQueueFamilyIndex = dmaQueueFamilyIndex;
-            }
-            break;
-        }
-
-        if (requestedQueueFamilyIndex == INVALID_QUEUE_INDEX) {
-            if (requestedQueue->queueType == GR_QUEUE_UNIVERSAL) {
-                LOGE("can't find requested queue type 0x%X with count %d\n",
-                     requestedQueue->queueType, requestedQueue->queueCount);
-                res = GR_ERROR_INVALID_VALUE;
-                // Bail after the loop to properly release memory
-            } else {
-                LOGW("can't find requested queue type 0x%X with count %d, "
-                     "falling back to universal or compute queue...\n",
-                     requestedQueue->queueType, requestedQueue->queueCount);
-                continue;
+            if (universalQueueInfo != NULL) {
+                queueCount += universalQueueInfo->queueCount;
             }
         }
-
-        queueCreateInfos[queueCreateInfoCount] = (VkDeviceQueueCreateInfo) {
-            .sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
-            .pNext = NULL,
-            .flags = 0,
-            .queueFamilyIndex = requestedQueueFamilyIndex,
-            .queueCount = requestedQueue->queueCount,
-            .pQueuePriorities = queuePriorities,
-        };
-        queueCreateInfoCount++;
-    }
-
-    if (res != GR_SUCCESS) {
-        goto bail;
+        if (computeQueueFamilyIndex == i) {
+            const GR_DEVICE_QUEUE_CREATE_INFO* computeQueueInfo = NULL;
+            for (int j = 0; j < pCreateInfo->queueRecordCount; j++) {
+                const GR_DEVICE_QUEUE_CREATE_INFO* requestedQueue = &pCreateInfo->pRequestedQueues[j];
+                if (requestedQueue->queueType == GR_QUEUE_COMPUTE) {
+                    computeQueueInfo = requestedQueue;
+                    break;
+                }
+            }
+            if (computeQueueInfo != NULL) {
+                computeQueueOffset = MIN(queueCount, queueFamilyProperties[i].queueCount - 1);
+                queueCount = MIN(queueCount + computeQueueInfo->queueCount, queueFamilyProperties[i].queueCount);
+            }
+        }
+        if (dmaQueueFamilyIndex == i) {
+            const GR_DEVICE_QUEUE_CREATE_INFO* dmaQueueInfo = NULL;
+            for (int j = 0; j < pCreateInfo->queueRecordCount; j++) {
+                const GR_DEVICE_QUEUE_CREATE_INFO* requestedQueue = &pCreateInfo->pRequestedQueues[j];
+                if (requestedQueue->queueType == GR_EXT_QUEUE_DMA) {
+                    dmaQueueInfo = requestedQueue;
+                    break;
+                }
+            }
+            if (dmaQueueInfo != NULL) {
+                dmaQueueOffset = MIN(queueCount, queueFamilyProperties[i].queueCount - 1);
+                queueCount = MIN(queueCount + dmaQueueInfo->queueCount, queueFamilyProperties[i].queueCount);
+            }
+        }
+        if (queueCount > 0) {
+            float* queuePriorities = malloc(sizeof(float) * queueCount);
+            if (queuePriorities == NULL) {
+                res = GR_ERROR_INITIALIZATION_FAILED;
+                goto bail;
+            }
+            for (int j = 0; j < queueCount; j++) {
+                queuePriorities[j] = 1.0f; // Max priority
+            }
+            //TODO: bail if failed to malloc
+            queueCreateInfos[queueCreateInfoCount] = (VkDeviceQueueCreateInfo) {
+                .sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
+                .pNext = NULL,
+                .flags = 0,
+                .queueFamilyIndex = i,
+                .queueCount = queueCount,
+                .pQueuePriorities = queuePriorities,
+            };
+            queueCreateInfoCount++;
+            if (queueCreateInfoCount >= 4) {
+                // shouldn't happen since we're using three queue families
+                LOGW("using more than 4 queue families which is invalid behaviour\n");
+                break;
+            }
+        }
     }
 
     unsigned extensionCount = 0;
@@ -800,6 +822,8 @@ GR_RESULT GR_STDCALL grCreateDevice(
         .universalQueueFamilyIndex = universalQueueFamilyIndex,
         .computeQueueFamilyIndex = computeQueueFamilyIndex,
         .dmaQueueFamilyIndex = dmaQueueFamilyIndex,
+        .computeQueueOffset = computeQueueOffset,
+        .dmaQueueOffset = dmaQueueOffset,
         .universalQueueMutex = { 0 }, // Initialized below
         .computeQueueMutex = { 0 }, // Initialized below
         .dmaQueueMutex = { 0 }, // Initialized below
@@ -913,10 +937,9 @@ bail:
     if (extensionProperties != NULL) {
         free(extensionProperties);
     }
-    for (int i = 0; i < pCreateInfo->queueRecordCount; i++) {
+    for (int i = 0; i < queueCreateInfoCount; i++) {
         free((void*)queueCreateInfos[i].pQueuePriorities);
     }
-    free(queueCreateInfos);
 
     if (res != GR_SUCCESS) {
         if (grDevice != NULL) {

@@ -300,6 +300,9 @@ typedef struct _GrDevice {
     unsigned universalQueueFamilyIndex;
     unsigned computeQueueFamilyIndex;
     unsigned dmaQueueFamilyIndex;
+    // universal queue offset is nonexistent
+    unsigned computeQueueOffset;
+    unsigned dmaQueueOffset;
     CRITICAL_SECTION universalQueueMutex;
     CRITICAL_SECTION computeQueueMutex;
     CRITICAL_SECTION dmaQueueMutex;
@@ -459,9 +462,11 @@ void grCmdBufferResetState(
     GrCmdBuffer* grCmdBuffer,
     bool preserveDescriptorPools);
 
-unsigned grDeviceGetQueueFamilyIndex(
+GR_RESULT grDeviceGetQueueFamilyIndex(
     const GrDevice* grDevice,
-    GR_QUEUE_TYPE queueType);
+    GR_QUEUE_TYPE queueType,
+    unsigned *pQueueFamilyIndex,
+    unsigned *pQueueIndex);
 
 CRITICAL_SECTION* grDeviceGetQueueMutex(
     GrDevice* grDevice,

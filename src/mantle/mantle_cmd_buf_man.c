@@ -70,11 +70,17 @@ GR_RESULT GR_STDCALL grCreateCommandBuffer(
         return GR_ERROR_INVALID_QUEUE_TYPE;
     }
 
+    unsigned queueFamilyIndex;
+    GR_RESULT queueRes = grDeviceGetQueueFamilyIndex(grDevice, pCreateInfo->queueType, &queueFamilyIndex, NULL);
+    if (queueRes != GR_SUCCESS) {
+        LOGE("failed to query queue info\n");
+        return queueRes;
+    }
     const VkCommandPoolCreateInfo poolCreateInfo = {
         .sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
         .pNext = NULL,
         .flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT,
-        .queueFamilyIndex = grDeviceGetQueueFamilyIndex(grDevice, pCreateInfo->queueType),
+        .queueFamilyIndex = queueFamilyIndex,
     };
 
     vkRes = VKD.vkCreateCommandPool(grDevice->device, &poolCreateInfo, NULL, &vkCommandPool);
