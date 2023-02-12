@@ -356,7 +356,7 @@ VkImageLayout getVkImageLayout(
     case GR_IMAGE_STATE_TARGET_AND_SHADER_READ_ONLY:
         // Depth or stencil aspect can be read-only, but we don't know which one until it's bound
         // as a target. See "Read-only Depth-Stencil Views" in Mantle spec.
-        return VK_IMAGE_LAYOUT_GENERAL;
+        return VK_IMAGE_LAYOUT_READ_ONLY_OPTIMAL_KHR;
     case GR_IMAGE_STATE_UNINITIALIZED:
         return VK_IMAGE_LAYOUT_UNDEFINED;
     case GR_IMAGE_STATE_TARGET_RENDER_ACCESS_OPTIMAL:
