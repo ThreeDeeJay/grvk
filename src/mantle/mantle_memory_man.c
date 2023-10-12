@@ -111,7 +111,7 @@ GR_RESULT GR_STDCALL grAllocMemory(
     }
 
     if (pAllocInfo->flags & GR_MEMORY_ALLOC_SHAREABLE) {
-        LOGW("unhandled shareable flag\n");
+        LOGT("unhandled shareable flag\n");
     } else if (pAllocInfo->flags != 0) {
         LOGW("allocation flags %d are not supported\n", pAllocInfo->flags);
         return GR_ERROR_INVALID_FLAGS;
