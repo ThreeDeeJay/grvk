@@ -20,6 +20,13 @@
 #define COMP_MASK_XYZW      (COMP_MASK_XYZ | COMP_MASK_W)
 #define NO_STRIDE_INDEX     (-1)
 
+typedef enum
+{
+    DFMT_INNER_8 = 8,
+    DFMT_INNER_16 = 16,
+    DFMT_INNER_32 = 32,
+} IlInnerDataFormat;
+
 typedef enum {
     RES_TYPE_GENERIC,
     RES_TYPE_LDS,
@@ -3144,7 +3151,8 @@ static void emitStructuredSrvLoad(
     }
 
     unsigned wordCount = 4;
-    unsigned elemCount = 1; // Elements per word
+    unsigned elemCount = 4; // Elements per resulting vector
+    IlInnerDataFormat componentDataFormat = DFMT_INNER_32; // width of elements
     uint8_t numFormat = IL_BUF_NUM_FMT_FLOAT;
 
     if (primModifierPresent) {
@@ -3152,13 +3160,16 @@ static void emitStructuredSrvLoad(
         uint8_t nfmt = GET_BITS(instr->primModifier, 4, 7);
 
         switch (dfmt) {
-        case IL_BUF_DATA_FMT_32:            wordCount = 1; elemCount = 1; break;
-        case IL_BUF_DATA_FMT_16_16:         wordCount = 1; elemCount = 2; break;
-        case IL_BUF_DATA_FMT_8_8_8_8:       wordCount = 1; elemCount = 4; break;
-        case IL_BUF_DATA_FMT_32_32:         wordCount = 2; elemCount = 1; break;
-        case IL_BUF_DATA_FMT_16_16_16_16:   wordCount = 2; elemCount = 2; break;
-        case IL_BUF_DATA_FMT_32_32_32:      wordCount = 3; elemCount = 1; break;
-        case IL_BUF_DATA_FMT_32_32_32_32:   wordCount = 4; elemCount = 1; break;
+        case IL_BUF_DATA_FMT_32:            wordCount = 1; elemCount = 1; componentDataFormat = DFMT_INNER_32; break;
+        case IL_BUF_DATA_FMT_16:            wordCount = 1; elemCount = 1; componentDataFormat = DFMT_INNER_16; break;
+        case IL_BUF_DATA_FMT_16_16:         wordCount = 1; elemCount = 2; componentDataFormat = DFMT_INNER_16; break;
+        case IL_BUF_DATA_FMT_8_8_8_8:       wordCount = 1; elemCount = 4; componentDataFormat = DFMT_INNER_8;  break;
+        case IL_BUF_DATA_FMT_8_8:           wordCount = 1; elemCount = 2; componentDataFormat = DFMT_INNER_8;  break;
+        case IL_BUF_DATA_FMT_8:             wordCount = 1; elemCount = 1; componentDataFormat = DFMT_INNER_8;  break;
+        case IL_BUF_DATA_FMT_32_32:         wordCount = 2; elemCount = 2; componentDataFormat = DFMT_INNER_32; break;
+        case IL_BUF_DATA_FMT_16_16_16_16:   wordCount = 2; elemCount = 4; componentDataFormat = DFMT_INNER_16; break;
+        case IL_BUF_DATA_FMT_32_32_32:      wordCount = 3; elemCount = 3; componentDataFormat = DFMT_INNER_32; break;
+        case IL_BUF_DATA_FMT_32_32_32_32:   wordCount = 4; elemCount = 4; componentDataFormat = DFMT_INNER_32; break;
         default:
             LOGE("unhandled SRV data format %u %u\n", dfmt, nfmt);
             assert(false);
@@ -3191,7 +3202,7 @@ static void emitStructuredSrvLoad(
     for (unsigned i = 0; i < wordCount; i++) {
         IlcSpvId addrId;
 
-        if (elemCount == 1 && dst->component[i] == IL_MODCOMP_NOWRITE) {
+        if (componentDataFormat == DFMT_INNER_32 && dst->component[i] == IL_MODCOMP_NOWRITE) {
             // Skip read if each element is a whole word and this component is not written to dst
             continue;
         }
@@ -3212,20 +3223,24 @@ static void emitStructuredSrvLoad(
 
     IlcSpvId resId = 0;
 
-    if ((numFormat == IL_BUF_NUM_FMT_UNORM && elemCount > 1) ||
-        (numFormat == IL_BUF_NUM_FMT_SNORM && elemCount > 1) ||
-        (numFormat == IL_BUF_NUM_FMT_FLOAT && elemCount > 1)) {
+    bool requiresDecompression = componentDataFormat != DFMT_INNER_32;
+    if ((numFormat == IL_BUF_NUM_FMT_UNORM && requiresDecompression) ||
+        (numFormat == IL_BUF_NUM_FMT_SNORM && requiresDecompression) ||
+        (numFormat == IL_BUF_NUM_FMT_FLOAT && requiresDecompression)) {
         // Unpack words into 2 or 4 float values each
         IlcSpvWord op = 0;
-        IlcSpvId opResTypeId = ilcSpvPutVectorType(compiler->module, compiler->floatId, elemCount);
+        IlcSpvId opResTypeId = 0;
         IlcSpvId opResIds[2] = { 0 };
 
         if (numFormat == IL_BUF_NUM_FMT_UNORM) {
-            op = elemCount == 4 ? GLSLstd450UnpackUnorm4x8 : GLSLstd450UnpackUnorm2x16;
+            op = componentDataFormat == DFMT_INNER_8 ? GLSLstd450UnpackUnorm4x8 : GLSLstd450UnpackUnorm2x16;
+            opResTypeId = ilcSpvPutVectorType(compiler->module, compiler->floatId, componentDataFormat == DFMT_INNER_8 ? 4 : 2);
         } else if (numFormat == IL_BUF_NUM_FMT_SNORM) {
-            op = elemCount == 4 ? GLSLstd450UnpackSnorm4x8 : GLSLstd450UnpackSnorm2x16;
-        } else if (numFormat == IL_BUF_NUM_FMT_FLOAT && elemCount == 2) {
+            op = componentDataFormat == DFMT_INNER_8 ? GLSLstd450UnpackSnorm4x8 : GLSLstd450UnpackSnorm2x16;
+            opResTypeId = ilcSpvPutVectorType(compiler->module, compiler->floatId, componentDataFormat == DFMT_INNER_8 ? 4 : 2);
+        } else if (numFormat == IL_BUF_NUM_FMT_FLOAT && componentDataFormat == DFMT_INNER_16) {
             op = GLSLstd450UnpackHalf2x16;
+            opResTypeId = ilcSpvPutVectorType(compiler->module, compiler->floatId, 2);
         } else {
             assert(false);
         }
@@ -3247,10 +3262,12 @@ static void emitStructuredSrvLoad(
             resId = ilcSpvPutVectorShuffle(compiler->module, compiler->float4Id,
                                            opResIds[0], opResIds[1], 4, components);
         }
-    } else if ((numFormat == IL_BUF_NUM_FMT_UINT && elemCount > 1) ||
-               (numFormat == IL_BUF_NUM_FMT_SINT && elemCount > 1)) {
+    } else if ((numFormat == IL_BUF_NUM_FMT_UINT && requiresDecompression) ||
+               (numFormat == IL_BUF_NUM_FMT_SINT && requiresDecompression)) {
         // Extract words into 2 or 4 integer values each
-        unsigned elemWidth = 32 / elemCount;
+        unsigned elemWidth = (unsigned)componentDataFormat;
+        unsigned componentsPerWord = (32 / elemWidth) < elemCount ? (32 / elemWidth) : elemCount;
+
         bool isSigned = numFormat == IL_BUF_NUM_FMT_SINT;
         IlcSpvWord op = isSigned ? SpvOpBitFieldSExtract : SpvOpBitFieldUExtract;
         IlcSpvId widthId = ilcSpvPutConstant(compiler->module, compiler->intId, elemWidth);
@@ -3260,7 +3277,7 @@ static void emitStructuredSrvLoad(
         for (unsigned i = 0; i < wordCount; i++) {
             IlcSpvId wordId = ilcSpvPutBitcast(compiler->module, compiler->intId, fWordIds[i]);
 
-            for (unsigned j = 0; j < elemCount; j++) {
+            for (unsigned j = 0; j < componentsPerWord; j++) {
                 IlcSpvId offsetId = ilcSpvPutConstant(compiler->module, compiler->intId,
                                                       j * elemWidth);
                 compIds[compCount] = ilcSpvPutOp3(compiler->module, op, compiler->intId,
