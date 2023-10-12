@@ -27,11 +27,19 @@ GR_RESULT GR_STDCALL grCreateDescriptorSet(
         return GR_ERROR_INVALID_POINTER;
     }
 
+    unsigned slotCount = pCreateInfo->slots;
+    if (sizeof(void*) <= sizeof(unsigned int)) {
+        const unsigned maxSlotCount = 1024;
+        if (pCreateInfo->slots > maxSlotCount) {
+            LOGW("too many slots for 32-bit: %d\n", pCreateInfo->slots);
+            slotCount = maxSlotCount;
+        }
+    }
     GrDescriptorSet* grDescriptorSet = malloc(sizeof(GrDescriptorSet));
     *grDescriptorSet = (GrDescriptorSet) {
         .grObj = { GR_OBJ_TYPE_DESCRIPTOR_SET, grDevice },
-        .slotCount = pCreateInfo->slots,
-        .slots = calloc(pCreateInfo->slots, sizeof(DescriptorSetSlot)),
+        .slotCount = slotCount,
+        .slots = calloc(slotCount, sizeof(DescriptorSetSlot)),
     };
 
     *pDescriptorSet = (GR_DESCRIPTOR_SET)grDescriptorSet;
