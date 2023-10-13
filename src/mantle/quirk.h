@@ -28,6 +28,8 @@ typedef enum {
     // RADV doesn't support linear transfer-only images used by Star Swarm, but it has no effect
     // on rendering. Silence it.
     QUIRK_SILENCE_TRANSFER_ONLY_LINEAR_IMAGE_WARNINGS = 1 << 7,
+
+    QUIRK_IMAGE_VIEW_ALLOCATE_MEMORY = 1 << 8,
 } QUIRK_FLAGS;
 
 void quirkInit(

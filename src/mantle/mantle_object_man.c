@@ -64,6 +64,9 @@ GR_RESULT GR_STDCALL grDestroyObject(
 
         grQueueRemoveInitialImage(grImage);
         grWsiDestroyImage(grImage);
+        if (grImage->hasDedicatedAllocation) {
+            grFreeMemory(grImage->grObj.grGpuMemory);
+        }
     }   break;
     case GR_OBJ_TYPE_IMAGE_VIEW: {
         GrImageView* grImageView = (GrImageView*)grObject;

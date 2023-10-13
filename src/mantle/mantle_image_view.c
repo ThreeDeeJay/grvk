@@ -14,6 +14,57 @@ GR_RESULT GR_STDCALL grCreateImageView(
     // TODO validate parameters
 
     GrImage* grImage = (GrImage*)pCreateInfo->image;
+    if (quirkHas(QUIRK_IMAGE_VIEW_ALLOCATE_MEMORY) && !grImage->grObj.grGpuMemory) {
+        VkMemoryRequirements memReqs;
+        VkResult vkRes = VK_SUCCESS;
+        VKD.vkGetImageMemoryRequirements(grDevice->device, grImage->image, &memReqs);
+        VkDeviceMemory imageMemory = VK_NULL_HANDLE;
+        VkMemoryAllocateInfo allocateInfo = {
+            .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
+            .pNext = NULL,
+            .allocationSize = memReqs.size,
+            .memoryTypeIndex = 0xFFFF,
+        };
+        // exclude host non-visible memory types
+        for (unsigned i = 0; i < grDevice->memoryProperties.memoryTypeCount; ++i) {
+            if (!(memReqs.memoryTypeBits & (1 << i))) {
+                continue;
+            }
+            if (!(grDevice->memoryProperties.memoryTypes[i].propertyFlags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT)) {
+                continue;
+            }
+
+            allocateInfo.memoryTypeIndex = i;
+            vkRes = VKD.vkAllocateMemory(grDevice->device, &allocateInfo, NULL, &imageMemory);
+            if (vkRes == VK_SUCCESS) {
+                break;
+            }
+        }
+
+        if (vkRes != VK_SUCCESS) {
+            LOGE("failed to allocate memory for image (%d)\n", vkRes);
+            return getGrResult(vkRes);
+        } else if (imageMemory == VK_NULL_HANDLE) {
+            LOGE("failed to select memory memory for image\n");
+            return getGrResult(vkRes);
+        }
+
+        vkRes = VKD.vkBindImageMemory(grDevice->device, grImage->image,
+                                      imageMemory, 0);
+        if (vkRes != VK_SUCCESS) {
+            LOGE("image memory binding failed (%d)\n", vkRes);
+            VKD.vkFreeMemory(grDevice->device, imageMemory, NULL);
+            return getGrResult(vkRes);
+        }
+        grImage->grObj.grGpuMemory = malloc(sizeof(GrGpuMemory));
+        *(grImage->grObj.grGpuMemory) = (GrGpuMemory) {
+            .grObj = { GR_OBJ_TYPE_GPU_MEMORY, grDevice },
+            .deviceMemory = imageMemory,
+            .deviceSize = memReqs.size,
+            .buffer = VK_NULL_HANDLE,
+        };
+        grImage->hasDedicatedAllocation = true;
+    }
 
     bool isArrayed = pCreateInfo->subresourceRange.arraySize > 1;
     VkImageViewType imageViewType = 0;

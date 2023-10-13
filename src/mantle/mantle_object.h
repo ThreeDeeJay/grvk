@@ -276,6 +276,7 @@ typedef struct _GrImage {
     VkImageUsageFlags usage;
     bool multiplyCubeLayers;
     bool isOpaque;
+    bool hasDedicatedAllocation;
 } GrImage;
 
 typedef struct _GrImageView {
