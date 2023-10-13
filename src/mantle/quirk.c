@@ -20,6 +20,7 @@ void quirkInit(
     } else if (!strcmp(appInfo->pEngineName, "CivTech")) {
         mQuirks = QUIRK_NON_ZERO_MEM_REQ |
                   QUIRK_READ_ONLY_IMAGE_STATE_MISMATCH |
+                  QUIRK_INVALID_CMD_BUFFER_RESET |
                   QUIRK_IMAGE_VIEW_ALLOCATE_MEMORY |
                   QUIRK_KEEP_VK_DEVICE;
     }
